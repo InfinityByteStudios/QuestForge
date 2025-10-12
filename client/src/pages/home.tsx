@@ -21,7 +21,7 @@ export default function HomePage() {
         {/* Logo */}
         <div className="text-center">
           <img 
-            src="/assets/QuestForge Logo.png" 
+            src="/.netlify/images?url=/assets/QuestForge%20Logo.png&w=192&h=192&fit=contain" 
             alt="QuestForge" 
             className="w-48 h-48 mx-auto object-contain"
           />
