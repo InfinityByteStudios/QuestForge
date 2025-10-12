@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useLocation } from 'wouter';
 import { Character } from '@shared/schema';
 import { useGame } from '@/contexts/GameContext';
 import { CharacterCreation } from '@/components/CharacterCreation';
@@ -10,9 +11,9 @@ import { ShopPanel } from '@/components/ShopPanel';
 import { Inventory } from '@/components/Inventory';
 import { ActionLog } from '@/components/ActionLog';
 import { QuestPanel } from '@/components/QuestPanel';
+import { AchievementsPanel } from '@/components/AchievementsPanel';
+import { DeathModal } from '@/components/DeathModal';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { GooglePixelIcon, GithubPixelIcon } from '@/components/PixelIcons';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiRequest } from '@/lib/queryClient';
 import { getUserCharacterSnapshot, getUserLastCharacterId, saveUserCharacter } from '@/lib/firebase';
@@ -20,72 +21,51 @@ import { getUserLastCharacterIdFirestore, saveUserCharacterFirestore, getUserCha
 
 export default function GamePage() {
   const { state, dispatch, addToActionLog } = useGame();
-  const { user, signInGoogle, signInGithub, signInAnonymous, signOut } = useAuth();
+  const { user } = useAuth();
+  const [, setLocation] = useLocation();
 
-  // Auto-load character when user is signed in or check local storage
+  // Redirect to home if no character selected
   useEffect(() => {
-    const autoLoadCharacter = async () => {
-      // If user is signed in, try to load their character automatically
-      if (user) {
-        try {
-          // Try to get cloud character ID first
-          let cloudCharacterId: string | null = null;
-          try {
-            cloudCharacterId = await getUserLastCharacterIdFirestore(user.uid);
-          } catch {
-            cloudCharacterId = await getUserLastCharacterId(user.uid);
-          }
-          
-          if (cloudCharacterId) {
-            dispatch({ type: 'SET_CHARACTER_ID', payload: cloudCharacterId });
-            localStorage.setItem('adventureQuestCharacter', cloudCharacterId);
-            return;
-          }
-        } catch (error) {
-          console.log('Could not load cloud character, checking local storage');
-        }
-      }
-      
-      // Fallback to local storage
-      const savedCharacterId = localStorage.getItem('adventureQuestCharacter');
-      if (savedCharacterId) {
-        dispatch({ type: 'SET_CHARACTER_ID', payload: savedCharacterId });
-      } else {
-        dispatch({ type: 'TOGGLE_CHARACTER_CREATION' });
-      }
-    };
-
-    autoLoadCharacter();
-  }, [dispatch, user]);
+    if (!state.characterId) {
+      setLocation('/');
+    }
+  }, [state.characterId, setLocation]);
 
   const { data: character } = useQuery<Character>({
     queryKey: ['/api/characters', state.characterId],
     enabled: !!state.characterId
   });
 
-  // Auto-save: persist the last-used character id every 30 seconds
+  // Auto-save: offline-first approach - save locally always, sync to cloud when online
   useEffect(() => {
     if (!state.characterId) return;
     const interval = setInterval(() => {
       try {
         localStorage.setItem('adventureQuestCharacter', state.characterId!);
         if (character) {
-          // Persist a snapshot for rebuilds (serverless cold starts)
+          // ALWAYS save to localStorage first (offline-first)
           localStorage.setItem('adventureQuestCharacterSnapshot', JSON.stringify(character));
-          // If signed in, also save to cloud
-          if (user) {
-            // async IIFE so we can await inside a sync setInterval callback
+          
+          // Try to sync to cloud if user is signed in (background sync)
+          if (user && navigator.onLine) {
             (async () => {
               try {
                 await saveUserCharacterFirestore(user.uid, state.characterId!, character);
               } catch (e) {
-                // Fall back to RTDB
-                saveUserCharacter(user.uid, state.characterId!, character).catch(() => {});
+                // Fallback to RTDB if Firestore fails
+                try {
+                  await saveUserCharacter(user.uid, state.characterId!, character);
+                } catch (err) {
+                  // Silent fail - data is safe in localStorage
+                  console.log('Cloud sync failed, data saved locally');
+                }
               }
             })();
           }
         }
-      } catch {}
+      } catch (err) {
+        console.error('Auto-save error:', err);
+      }
     }, 30000);
     return () => clearInterval(interval);
   }, [state.characterId, character, user]);
@@ -93,20 +73,29 @@ export default function GamePage() {
   const handleSave = () => {
     if (state.characterId) {
       localStorage.setItem('adventureQuestCharacter', state.characterId);
-        if (character) {
+      if (character) {
+        // ALWAYS save locally first
         localStorage.setItem('adventureQuestCharacterSnapshot', JSON.stringify(character));
-        if (user) {
-          // Try Firestore first, fall back to RTDB
+        
+        // Try cloud sync if online and signed in
+        if (user && navigator.onLine) {
           (async () => {
             try {
               await saveUserCharacterFirestore(user.uid, state.characterId!, character);
+              addToActionLog('Game saved to cloud!', 'success');
             } catch (e) {
-              saveUserCharacter(user.uid, state.characterId!, character).catch(() => {});
+              try {
+                await saveUserCharacter(user.uid, state.characterId!, character);
+                addToActionLog('Game saved to cloud!', 'success');
+              } catch (err) {
+                addToActionLog('Saved locally (offline)', 'info');
+              }
             }
           })();
+        } else {
+          addToActionLog(user ? 'Saved locally (offline)' : 'Game saved!', 'success');
         }
       }
-      addToActionLog('Game saved!', 'success');
     }
   };
 
@@ -262,39 +251,12 @@ export default function GamePage() {
             )}
           </div>
           <div className="flex gap-2 items-center">
-            {/* Auth controls */}
-            <div className="flex items-center gap-2 text-xs">
-              {user ? (
-                <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">{user.isAnonymous ? 'Guest' : (user.displayName || user.email)}</span>
-                  <Button className="pixel-button pixel-border bg-secondary text-secondary-foreground px-2 py-1 text-[10px]" onClick={() => signOut()}>
-                    Sign out
-                  </Button>
-                </div>
-              ) : (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button className="pixel-button pixel-border bg-secondary text-secondary-foreground px-3 py-1 text-xs">
-                      Sign in
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-[160px]">
-                    <DropdownMenuItem onClick={() => signInGoogle()} className="flex items-center gap-2">
-                      <GooglePixelIcon />
-                      <span>Continue with Google</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => signInGithub()} className="flex items-center gap-2">
-                      <GithubPixelIcon />
-                      <span>Continue with GitHub</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => signInAnonymous()} className="flex items-center gap-2">
-                      <span className="w-[14px] h-[14px] bg-foreground inline-block" />
-                      <span>Continue as Guest</span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </div>
+            <Button
+              className="pixel-button pixel-border bg-ui text-foreground px-3 py-1 text-xs"
+              onClick={() => setLocation('/')}
+            >
+              HOME
+            </Button>
             <Button
               className="pixel-button pixel-border bg-primary text-primary-foreground px-3 py-1 text-xs"
               onClick={handleSave}
@@ -367,6 +329,17 @@ export default function GamePage() {
               >
                 QUESTS
               </Button>
+              <Button
+                className={`pixel-button pixel-border px-4 py-2 text-xs ${
+                  state.currentView === 'achievements' 
+                    ? 'bg-accent text-accent-foreground' 
+                    : 'bg-primary text-primary-foreground'
+                }`}
+                onClick={() => dispatch({ type: 'SET_VIEW', payload: 'achievements' })}
+                data-testid="button-achievements-tab"
+              >
+                ACHIEVEMENTS
+              </Button>
             </div>
 
             {/* View Content */}
@@ -382,6 +355,9 @@ export default function GamePage() {
             )}
             {state.currentView === 'quests' && (
               <QuestPanel characterId={state.characterId!} />
+            )}
+            {state.currentView === 'achievements' && (
+              <AchievementsPanel characterId={state.characterId!} />
             )}
           </main>
 
@@ -400,6 +376,7 @@ export default function GamePage() {
 
       {/* Modals */}
       {state.showCharacterCreation && <CharacterCreation />}
+      {character && character.health <= 0 && <DeathModal character={character} />}
     </div>
   );
 }

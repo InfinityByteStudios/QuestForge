@@ -4,6 +4,7 @@ import { cumulativeXpForLevel, xpNeededForNext, levelFromExperience } from '@sha
 import { useGame } from '@/contexts/GameContext';
 import { apiRequest } from '@/lib/queryClient';
 import { Button } from '@/components/ui/button';
+import { StatAllocation } from '@/components/StatAllocation';
 
 export function CharacterStats() {
   const { state, addToActionLog } = useGame();
@@ -53,22 +54,6 @@ export function CharacterStats() {
     expInLevel = 0;
   }
   const expPercent = Math.min(100, (expInLevel / expForNextLevel) * 100);
-  const unspentPoints = (character as any).unspentPoints || 0;
-
-  const allocateStatMutation = useMutation({
-    mutationFn: async (stat: 'strength' | 'magic' | 'agility' | 'defense') => {
-      if (unspentPoints <= 0) return;
-      const response = await apiRequest('PATCH', `/api/characters/${character.id}`, {
-        [stat]: (character as any)[stat] + 1,
-        unspentPoints: unspentPoints - 1
-      });
-      return response.json();
-    },
-    onSuccess: (updated) => {
-      queryClient.setQueryData(['/api/characters', character.id], updated);
-      addToActionLog('Allocated 1 stat point.', 'success');
-    }
-  });
 
   return (
     <div className="pixel-border bg-card p-3">
@@ -113,71 +98,29 @@ export function CharacterStats() {
               title={`Experience: ${Math.round(expPercent)}%`}
             />
           </div>
-          {unspentPoints > 0 && (
-            <div className="text-[10px] text-accent mt-1 flex items-center justify-between" data-testid="text-unspent-points">
-              <span>Unspent Stat Points: {unspentPoints}</span>
-            </div>
-          )}
         </div>
 
         {/* Stats */}
-        <div className="grid grid-cols-2 gap-2 text-xs mt-3">
-          <div className="space-y-1">
-            <div className="flex justify-between items-center">
-              <span>STR</span>
-              <div className="flex items-center gap-1">
-                <span data-testid="text-strength">{character.strength}</span>
-                <button
-                  type="button"
-                  className="pixel-border px-1 text-[10px] disabled:opacity-30"
-                  disabled={unspentPoints <= 0 || allocateStatMutation.isPending}
-                  onClick={() => allocateStatMutation.mutate('strength')}
-                >+
-                </button>
-              </div>
-            </div>
-            <div className="flex justify-between items-center">
-              <span>MAG</span>
-              <div className="flex items-center gap-1">
-                <span data-testid="text-magic">{character.magic}</span>
-                <button
-                  type="button"
-                  className="pixel-border px-1 text-[10px] disabled:opacity-30"
-                  disabled={unspentPoints <= 0 || allocateStatMutation.isPending}
-                  onClick={() => allocateStatMutation.mutate('magic')}
-                >+
-                </button>
-              </div>
-            </div>
+        <div className="space-y-1 text-xs mt-3">
+          <div className="flex justify-between">
+            <span>STR</span>
+            <span data-testid="text-strength">{character.strength}</span>
           </div>
-          <div className="space-y-1">
-            <div className="flex justify-between items-center">
-              <span>AGI</span>
-              <div className="flex items-center gap-1">
-                <span data-testid="text-agility">{character.agility}</span>
-                <button
-                  type="button"
-                  className="pixel-border px-1 text-[10px] disabled:opacity-30"
-                  disabled={unspentPoints <= 0 || allocateStatMutation.isPending}
-                  onClick={() => allocateStatMutation.mutate('agility')}
-                >+
-                </button>
-              </div>
-            </div>
-            <div className="flex justify-between items-center">
-              <span>DEF</span>
-              <div className="flex items-center gap-1">
-                <span data-testid="text-defense">{character.defense}</span>
-                <button
-                  type="button"
-                  className="pixel-border px-1 text-[10px] disabled:opacity-30"
-                  disabled={unspentPoints <= 0 || allocateStatMutation.isPending}
-                  onClick={() => allocateStatMutation.mutate('defense')}
-                >+
-                </button>
-              </div>
-            </div>
+          <div className="flex justify-between">
+            <span>MAG</span>
+            <span data-testid="text-magic">{character.magic}</span>
           </div>
+          <div className="flex justify-between">
+            <span>AGI</span>
+            <span data-testid="text-agility">{character.agility}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>DEF</span>
+            <span data-testid="text-defense">{character.defense}</span>
+          </div>
+          
+          {/* Stat Allocation Dialog */}
+          <StatAllocation character={character} />
         </div>
 
         {/* Gold */}

@@ -12,7 +12,11 @@ import {
   type CombatSession,
   type InsertCombatSession,
   type Item,
-  type InsertItem
+  type InsertItem,
+  type Achievement,
+  type InsertAchievement,
+  type CharacterAchievement,
+  type InsertCharacterAchievement
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 
@@ -51,6 +55,12 @@ export interface IStorage {
   // Item operations
   getItem(id: string): Promise<Item | undefined>;
   getAllItems(): Promise<Item[]>;
+  
+  // Achievement operations
+  getAchievement(id: string): Promise<Achievement | undefined>;
+  getAllAchievements(): Promise<Achievement[]>;
+  getCharacterAchievements(characterId: string): Promise<CharacterAchievement[]>;
+  unlockAchievement(characterAchievement: InsertCharacterAchievement): Promise<CharacterAchievement | null>;
 }
 
 export class MemStorage implements IStorage {
@@ -63,6 +73,8 @@ export class MemStorage implements IStorage {
   private items: Map<string, Item>;
   private shopInventories: Map<string, string[]>; // locationId -> item ids
   private explorationCooldowns: Map<string, number>;
+  private achievements: Map<string, Achievement>;
+  private characterAchievements: Map<string, CharacterAchievement>;
 
   constructor() {
     this.characters = new Map();
@@ -75,6 +87,8 @@ export class MemStorage implements IStorage {
     this.shopInventories = new Map();
     // Exploration cooldowns: characterId -> nextAllowedEpochMs
     this.explorationCooldowns = new Map<string, number>();
+    this.achievements = new Map();
+    this.characterAchievements = new Map();
     
     this.initializeGameData();
   }
@@ -374,6 +388,68 @@ export class MemStorage implements IStorage {
     ];
     
     quests.forEach(quest => this.quests.set(quest.id, quest));
+    
+    // Initialize achievements
+    const achievements: Achievement[] = [
+      {
+        id: "first_blood",
+        title: "First Blood",
+        description: "Defeat your first enemy",
+        icon: "⚔️",
+        category: "combat"
+      },
+      {
+        id: "level_5",
+        title: "Getting Stronger",
+        description: "Reach level 5",
+        icon: "⭐",
+        category: "progression"
+      },
+      {
+        id: "level_10",
+        title: "Warrior",
+        description: "Reach level 10",
+        icon: "🏆",
+        category: "progression"
+      },
+      {
+        id: "first_quest",
+        title: "Quest Begun",
+        description: "Complete your first quest",
+        icon: "📜",
+        category: "quests"
+      },
+      {
+        id: "quest_master",
+        title: "Quest Master",
+        description: "Complete 5 quests",
+        icon: "👑",
+        category: "quests"
+      },
+      {
+        id: "goblin_slayer",
+        title: "Goblin Slayer",
+        description: "Defeat 10 goblins",
+        icon: "🗡️",
+        category: "combat"
+      },
+      {
+        id: "gold_hoarder",
+        title: "Gold Hoarder",
+        description: "Accumulate 500 gold",
+        icon: "💰",
+        category: "progression"
+      },
+      {
+        id: "explorer",
+        title: "Explorer",
+        description: "Visit all locations",
+        icon: "🗺️",
+        category: "exploration"
+      }
+    ];
+    
+    achievements.forEach(achievement => this.achievements.set(achievement.id, achievement));
   }
 
   // Character operations
@@ -550,6 +626,42 @@ export class MemStorage implements IStorage {
   getShopItemsForLocation(locationId: string): Item[] {
     const ids = this.shopInventories.get(locationId) || [];
     return ids.map(id => this.items.get(id)).filter(Boolean) as Item[];
+  }
+  
+  // Achievement operations
+  async getAchievement(id: string): Promise<Achievement | undefined> {
+    return this.achievements.get(id);
+  }
+  
+  async getAllAchievements(): Promise<Achievement[]> {
+    return Array.from(this.achievements.values());
+  }
+  
+  async getCharacterAchievements(characterId: string): Promise<CharacterAchievement[]> {
+    return Array.from(this.characterAchievements.values()).filter(
+      ca => ca.characterId === characterId
+    );
+  }
+  
+  async unlockAchievement(insertAchievement: InsertCharacterAchievement): Promise<CharacterAchievement | null> {
+    // Check if already unlocked
+    const existing = Array.from(this.characterAchievements.values()).find(
+      ca => ca.characterId === insertAchievement.characterId && 
+            ca.achievementId === insertAchievement.achievementId
+    );
+    
+    if (existing) {
+      return null; // Already unlocked
+    }
+    
+    const id = randomUUID();
+    const characterAchievement: CharacterAchievement = {
+      ...insertAchievement,
+      id
+    };
+    
+    this.characterAchievements.set(id, characterAchievement);
+    return characterAchievement;
   }
 }
 

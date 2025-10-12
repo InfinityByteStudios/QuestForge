@@ -2,10 +2,14 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { apiRequest } from '@/lib/queryClient';
 import { useGame } from '@/contexts/GameContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { saveUserCharacterFirestore } from '@/lib/firestore-saves';
+import { saveUserCharacter } from '@/lib/firebase';
 import { InsertCharacter } from '@shared/schema';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 
 const CLASSES = [
   { id: 'warrior', name: 'WARRIOR', icon: '⚔️', bonuses: { strength: 3, defense: 2 } },
@@ -16,8 +20,10 @@ const CLASSES = [
 
 export function CharacterCreation() {
   const { dispatch, addToActionLog } = useGame();
+  const { user } = useAuth();
   const [name, setName] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('');
+  const [saveToCloud, setSaveToCloud] = useState(!!user); // Default to cloud if signed in
   const STARTING_POINTS = 10;
   const [stats, setStats] = useState({
     strength: 10,
@@ -32,8 +38,32 @@ export function CharacterCreation() {
       const response = await apiRequest('POST', '/api/characters', character);
       return response.json();
     },
-    onSuccess: (character) => {
+    onSuccess: async (character) => {
       localStorage.setItem('adventureQuestCharacter', character.id);
+      
+      // Save to cloud if user is signed in AND cloud save is enabled
+      if (user && saveToCloud) {
+        try {
+          await saveUserCharacterFirestore(user.uid, character.id, character);
+        } catch (e) {
+          // Fallback to RTDB
+          try {
+            await saveUserCharacter(user.uid, character.id, character);
+          } catch (err) {
+            console.error('Failed to save to cloud, saved locally only');
+          }
+        }
+      } else {
+        // Save to local storage
+        const localIds = localStorage.getItem('localCharacterIds');
+        const ids = localIds ? JSON.parse(localIds) : [];
+        if (!ids.includes(character.id)) {
+          ids.push(character.id);
+          localStorage.setItem('localCharacterIds', JSON.stringify(ids));
+        }
+        localStorage.setItem(`character_${character.id}`, JSON.stringify(character));
+      }
+      
       dispatch({ type: 'SET_CHARACTER_ID', payload: character.id });
       dispatch({ type: 'TOGGLE_CHARACTER_CREATION' });
       addToActionLog(`Welcome, ${character.name}! Your adventure begins!`, 'success');
@@ -121,6 +151,25 @@ export function CharacterCreation() {
               ))}
             </div>
           </div>
+
+          {/* Save Mode Toggle (only show if signed in) */}
+          {user && (
+            <div className="pixel-border bg-background p-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <Label className="text-xs">Save to Cloud</Label>
+                  <p className="text-[10px] text-muted-foreground mt-1">
+                    {saveToCloud ? 'Character will be saved to cloud' : 'Character will be saved locally only'}
+                  </p>
+                </div>
+                <Switch
+                  checked={saveToCloud}
+                  onCheckedChange={setSaveToCloud}
+                  aria-label="Toggle cloud save"
+                />
+              </div>
+            </div>
+          )}
 
           <div>
             <Label className="block text-xs mb-2">

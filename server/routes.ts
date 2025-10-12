@@ -278,7 +278,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           break;
         case "defend":
           damage = 0;
-          message = "You defend and reduce incoming damage!";
+          message = "You raise your shield and brace for impact!";
           break;
         case "magic":
           damage = Math.max(1, character.magic + Math.floor(Math.random() * 15) - enemy.defense);
@@ -422,7 +422,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const defenseMitigation = Math.floor((character.defense + armorDefense) * 0.4); // include armor bonus
         const computed = Math.max(1, Math.floor(raw - defenseMitigation));
         enemyDamage = computed;
-        const appliedDamage = action === "defend" ? Math.max(1, Math.floor(enemyDamage / 2)) : enemyDamage; // defend never reduces to 0
+        // Defend reduces damage by 70% (more effective than before)
+        const appliedDamage = action === "defend" ? Math.max(1, Math.floor(enemyDamage * 0.3)) : enemyDamage;
         newCharacterHealth = Math.max(0, character.health - appliedDamage);
         await storage.updateCharacter(req.params.id, { health: newCharacterHealth });
       }
@@ -439,8 +440,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       res.json({ 
         message, 
-        enemyDamage: enemy.id === 'training_dummy' ? 0 : (action === "defend" ? Math.floor(enemyDamage / 2) : enemyDamage),
-        enemyMessage: enemy.id === 'training_dummy' ? `${enemy.name} harmlessly sways.` : `${enemy.name} attacks for ${action === "defend" ? Math.floor(enemyDamage / 2) : enemyDamage} damage!`,
+        enemyDamage: enemy.id === 'training_dummy' ? 0 : (action === "defend" ? Math.floor(enemyDamage * 0.3) : enemyDamage),
+        enemyMessage: enemy.id === 'training_dummy' ? `${enemy.name} harmlessly sways.` : `${enemy.name} attacks for ${action === "defend" ? Math.floor(enemyDamage * 0.3) : enemyDamage} damage!${action === "defend" ? ' (Blocked 70%)' : ''}`,
         lastEnemyAttackAt: combat.lastEnemyAttackAt,
         lastEnemyAttackDamage: combat.lastEnemyAttackDamage
       });
@@ -648,6 +649,53 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const cooldownMs = 5000;
       storage.setExploreCooldown(character.id, now + cooldownMs);
       res.json({ enemies: selection, cooldownMs, nextAllowed: now + cooldownMs });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+  
+  // Achievement routes
+  app.get("/api/achievements", async (req, res) => {
+    try {
+      const achievements = await storage.getAllAchievements();
+      res.json(achievements);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+  
+  app.get("/api/characters/:id/achievements", async (req, res) => {
+    try {
+      const characterAchievements = await storage.getCharacterAchievements(req.params.id);
+      res.json(characterAchievements);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+  
+  app.post("/api/characters/:id/achievements/:achievementId", async (req, res) => {
+    try {
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) {
+        return res.status(404).json({ message: "Character not found" });
+      }
+      
+      const achievement = await storage.getAchievement(req.params.achievementId);
+      if (!achievement) {
+        return res.status(404).json({ message: "Achievement not found" });
+      }
+      
+      const unlocked = await storage.unlockAchievement({
+        characterId: req.params.id,
+        achievementId: req.params.achievementId,
+        unlockedAt: Date.now()
+      });
+      
+      if (!unlocked) {
+        return res.status(409).json({ message: "Achievement already unlocked" });
+      }
+      
+      res.json(unlocked);
     } catch (error: any) {
       res.status(500).json({ message: error.message });
     }

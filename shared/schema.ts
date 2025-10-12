@@ -107,6 +107,21 @@ export interface Item {
   sellValue: number;
 }
 
+export interface Achievement {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  category: 'combat' | 'progression' | 'exploration' | 'quests';
+}
+
+export interface CharacterAchievement {
+  id: string;
+  characterId: string;
+  achievementId: string;
+  unlockedAt: number;
+}
+
 // Insert types
 export type InsertCharacter = Omit<Character, 'id'>;
 export type InsertLocation = Location;
@@ -115,6 +130,8 @@ export type InsertCharacterQuest = Omit<CharacterQuest, 'id'>;
 export type InsertEnemy = Enemy;
 export type InsertCombatSession = Omit<CombatSession, 'id'>;
 export type InsertItem = Item;
+export type InsertAchievement = Achievement;
+export type InsertCharacterAchievement = Omit<CharacterAchievement, 'id'>;
 
 // Validation schemas
 export const insertCharacterSchema = z.object({

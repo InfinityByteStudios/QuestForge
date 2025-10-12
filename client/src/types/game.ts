@@ -1,6 +1,6 @@
 export interface GameState {
   characterId?: string;
-  currentView: 'explore' | 'combat' | 'quests' | 'inventory';
+  currentView: 'explore' | 'combat' | 'quests' | 'inventory' | 'achievements';
   showCharacterCreation: boolean;
   showInventory: boolean;
   actionLog: ActionLogEntry[];

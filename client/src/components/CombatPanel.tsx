@@ -5,6 +5,7 @@ import { useGame } from '@/contexts/GameContext';
 import { apiRequest } from '@/lib/queryClient';
 import { CombatResult } from '@/types/game';
 import { useToast } from '@/hooks/use-toast';
+import { checkAchievements } from '@/lib/achievements';
 import { Button } from '@/components/ui/button';
 
 export function CombatPanel() {
@@ -38,7 +39,7 @@ export function CombatPanel() {
       });
       return response.json() as Promise<CombatResult>;
     },
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       addToActionLog(result.message, 'combat');
       
       if (result.enemyMessage) {
@@ -76,6 +77,61 @@ export function CombatPanel() {
             description: `+${xpGainedTotal} XP (Lv ${prevDerivedLevel} → ${newDerivedLevel})${statPoints ? `, +${statPoints} stat pts` : ''}. Max HP: ${prev.maxHealth} → ${updatedChar.maxHealth}`,
             variant: 'default'
           });
+          
+          // Check for level-up achievements
+          if (state.characterId) {
+            const levelAchievements = await checkAchievements(state.characterId, 'level_up', {
+              newLevel: newDerivedLevel
+            });
+            levelAchievements.forEach(achName => {
+              toast({
+                title: '🏆 Achievement Unlocked!',
+                description: achName,
+                variant: 'default'
+              });
+            });
+          }
+        }
+        
+        // Check for combat victory achievements
+        if (result.victory && state.characterId && enemy) {
+          const combatAchievements = await checkAchievements(state.characterId, 'combat_victory', {
+            character: updatedChar,
+            enemyId: enemy.id
+          });
+          combatAchievements.forEach(achName => {
+            toast({
+              title: '🏆 Achievement Unlocked!',
+              description: achName,
+              variant: 'default'
+            });
+          });
+          
+          // Check gold achievement
+          const goldAchievements = await checkAchievements(state.characterId, 'gold_earned', {
+            currentGold: updatedChar.gold
+          });
+          goldAchievements.forEach(achName => {
+            toast({
+              title: '🏆 Achievement Unlocked!',
+              description: achName,
+              variant: 'default'
+            });
+          });
+          
+          // Check for quest completion by looking for quest rewards in message
+          if (result.message.includes('Quest Rewards')) {
+            // Invalidate quests to refresh completed status
+            queryClient.invalidateQueries({
+              queryKey: ['/api/characters', state.characterId, 'quests']
+            });
+            
+            toast({
+              title: '📜 Quest Completed!',
+              description: 'A quest objective has been completed. Check your quest log!',
+              variant: 'default'
+            });
+          }
         }
       } else {
         queryClient.invalidateQueries({
@@ -85,11 +141,34 @@ export function CombatPanel() {
     }
   });
 
+  const useItemMutation = useMutation({
+    mutationFn: async (itemId: string) => {
+      const response = await apiRequest('POST', `/api/characters/${state.characterId}/use-item`, {
+        itemId
+      });
+      return response.json();
+    },
+    onSuccess: (data) => {
+      addToActionLog(data.message, 'success');
+      queryClient.setQueryData(['/api/characters', state.characterId], data.character);
+      queryClient.invalidateQueries({
+        queryKey: ['/api/characters', state.characterId]
+      });
+    }
+  });
+
   const handleCombatAction = (action: string) => {
     if (combat && combat.turn === 'player') {
       combatActionMutation.mutate(action);
     }
   };
+  
+  const handleUseItem = (itemId: string) => {
+    useItemMutation.mutate(itemId);
+  };
+  
+  const healthPotion = character?.inventory?.find(item => item.id === 'health_potion');
+  const canUseHealthPotion = healthPotion && healthPotion.quantity > 0 && character && character.health < character.maxHealth;
 
   if (!combat || !enemy) {
     return (
@@ -202,6 +281,18 @@ export function CombatPanel() {
         >
           🏃 FLEE
         </Button>
+        
+        {/* Use Health Potion */}
+        {healthPotion && (
+          <Button 
+            className="pixel-button pixel-border bg-success text-white w-full py-2 text-xs mt-2"
+            onClick={() => handleUseItem('health_potion')}
+            disabled={!canUseHealthPotion || useItemMutation.isPending}
+            data-testid="button-use-potion"
+          >
+            💊 USE POTION ({healthPotion.quantity})
+          </Button>
+        )}
       </div>
 
       {/* Enemy Info */}

@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
 import { questForgeDb } from './firestore-questforge';
 
 export async function saveUserCharacterFirestore(uid: string, characterId: string, snapshot: any) {
@@ -22,4 +22,24 @@ export async function getUserCharacterSnapshotFirestore(uid: string, characterId
   const charRef = doc(questForgeDb, `users/${uid}/characters/${characterId}`);
   const snap = await getDoc(charRef);
   return snap.exists() ? snap.data() : null;
+}
+
+export async function getUserCharactersListFirestore(uid: string): Promise<Array<{ id: string; name: string; level: number; class: string }>> {
+  const charsRef = collection(questForgeDb, `users/${uid}/characters`);
+  const snapshot = await getDocs(charsRef);
+  
+  return snapshot.docs.map(doc => {
+    const data = doc.data();
+    return {
+      id: doc.id,
+      name: data.name || 'Unknown',
+      level: data.level || 1,
+      class: data.class || 'Warrior'
+    };
+  });
+}
+
+export async function deleteUserCharacterFirestore(uid: string, characterId: string): Promise<void> {
+  const charRef = doc(questForgeDb, `users/${uid}/characters/${characterId}`);
+  await deleteDoc(charRef);
 }

@@ -59,3 +59,20 @@ export async function getUserCharacterSnapshot(uid: string, characterId: string)
   const snap = await get(questForgeRef(`users/${uid}/characters/${characterId}`));
   return snap.exists() ? snap.val() : null;
 }
+
+export async function getUserCharactersList(uid: string): Promise<Array<{ id: string; name: string; level: number; class: string }>> {
+  const snap = await get(questForgeRef(`users/${uid}/characters`));
+  if (!snap.exists()) return [];
+  
+  const characters = snap.val() as Record<string, any>;
+  return Object.entries(characters).map(([id, data]) => ({
+    id,
+    name: data.name || 'Unknown',
+    level: data.level || 1,
+    class: data.class || 'Warrior'
+  }));
+}
+
+export async function deleteUserCharacter(uid: string, characterId: string): Promise<void> {
+  await set(questForgeRef(`users/${uid}/characters/${characterId}`), null);
+}
