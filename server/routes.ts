@@ -1,7 +1,7 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { 
+import {
   insertCharacterSchema,
   moveCharacterSchema,
   combatActionSchema,
@@ -9,9 +9,16 @@ import {
   equipItemSchema
 } from "@shared/schema";
 import { applyLevelUps, levelFromExperience } from "@shared/leveling";
+import {
+  NotFoundError,
+  ValidationError,
+  CombatError,
+  ShopError,
+  ConflictError
+} from "./types/errors";
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  
+
   // Character routes
   app.post("/api/characters", async (req, res) => {
     try {
@@ -92,8 +99,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/characters/:id/move", async (req, res) => {
     try {
       const { locationId } = moveCharacterSchema.parse(req.body);
-      const character = await storage.updateCharacter(req.params.id, { 
-        currentLocationId: locationId 
+      const character = await storage.updateCharacter(req.params.id, {
+        currentLocationId: locationId
       });
 
       res.json(character);
@@ -247,14 +254,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { action } = combatActionSchema.parse(req.body);
       const combat = await storage.getCombatSession(req.params.id);
-      
+
       if (!combat) {
         return res.status(404).json({ message: "No active combat session" });
       }
 
       const character = await storage.getCharacter(req.params.id);
       const enemy = await storage.getEnemy(combat.enemyId);
-      
+
       if (!character || !enemy) {
         return res.status(404).json({ message: "Character or enemy not found" });
       }
@@ -290,13 +297,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const newEnemyHealth = Math.max(0, combat.enemyHealth - damage);
-      
+
       if (newEnemyHealth <= 0) {
         // Enemy defeated
         // Deactivate session first to prevent race with auto-attack pollers
         try {
           await storage.updateCombatSession(combat.id, { active: false, enemyHealth: newEnemyHealth });
-        } catch {}
+        } catch { }
         await storage.deleteCombatSession(combat.id);
         const newExp = character.experience + enemy.experience;
         let newGold = character.gold + enemy.gold;
@@ -362,7 +369,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               }
             }
           }
-        } catch {}
+        } catch { }
 
         let finalExp = newExp + extraQuestExp;
         let finalGold = newGold + extraQuestGold;
@@ -389,7 +396,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const questRewardText = (extraQuestGold || extraQuestExp || gainedItems.length > 0)
           ? ` Quest Rewards: ${extraQuestExp ? `+${extraQuestExp} EXP ` : ''}${extraQuestGold ? `+${extraQuestGold} gold ` : ''}${gainedItems.length ? `+items` : ''}`
           : '';
-        return res.json({ 
+        return res.json({
           message: `Enemy defeated! +${enemy.experience} EXP, +${enemy.gold} gold${levelsGained > 0 ? `, LEVEL UP! (+${statPointsGained} stat points, +${5 * levelsGained} bonus gold, +${5 * levelsGained} max HP & fully healed)` : ''}${questRewardText}`,
           victory: true,
           character: updated
@@ -432,14 +439,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (newCharacterHealth <= 0) {
         await storage.deleteCombatSession(combat.id);
-        return res.json({ 
+        return res.json({
           message: "You have been defeated!",
-          defeated: true 
+          defeated: true
         });
       }
 
-      res.json({ 
-        message, 
+      res.json({
+        message,
         enemyDamage: enemy.id === 'training_dummy' ? 0 : (action === "defend" ? Math.floor(enemyDamage * 0.3) : enemyDamage),
         enemyMessage: enemy.id === 'training_dummy' ? `${enemy.name} harmlessly sways.` : `${enemy.name} attacks for ${action === "defend" ? Math.floor(enemyDamage * 0.3) : enemyDamage} damage!${action === "defend" ? ' (Blocked 70%)' : ''}`,
         lastEnemyAttackAt: combat.lastEnemyAttackAt,
@@ -533,7 +540,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { itemId } = useItemSchema.parse(req.body);
       const character = await storage.getCharacter(req.params.id);
       const item = await storage.getItem(itemId);
-      
+
       if (!character || !item) {
         return res.status(404).json({ message: "Character or item not found" });
       }
@@ -554,8 +561,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Remove item from inventory
-      const newInventory = (character.inventory || []).map(invItem => 
-        invItem.id === itemId 
+      const newInventory = (character.inventory || []).map(invItem =>
+        invItem.id === itemId
           ? { ...invItem, quantity: invItem.quantity - 1 }
           : invItem
       ).filter(invItem => invItem.quantity > 0);
@@ -596,8 +603,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const newEquipment = { ...(character.equipment as any), [slot]: itemId };
       const updated = await storage.updateCharacter(character.id, { equipment: newEquipment });
       return res.json({ character: updated, message: `Equipped ${item.name}` });
-    } catch (error: any) {
-      return res.status(400).json({ message: error.message });
+    } catch (error) {
+      if (error instanceof NotFoundError || error instanceof ValidationError) {
+        throw error;
+      }
+      if (error instanceof Error) {
+        throw new ValidationError(error.message);
+      }
+      throw new ValidationError('Failed to equip item');
     }
   });
 
@@ -653,7 +666,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ message: error.message });
     }
   });
-  
+
   // Achievement routes
   app.get("/api/achievements", async (req, res) => {
     try {
@@ -663,7 +676,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ message: error.message });
     }
   });
-  
+
   app.get("/api/characters/:id/achievements", async (req, res) => {
     try {
       const characterAchievements = await storage.getCharacterAchievements(req.params.id);
@@ -672,29 +685,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(500).json({ message: error.message });
     }
   });
-  
+
   app.post("/api/characters/:id/achievements/:achievementId", async (req, res) => {
     try {
       const character = await storage.getCharacter(req.params.id);
       if (!character) {
         return res.status(404).json({ message: "Character not found" });
       }
-      
+
       const achievement = await storage.getAchievement(req.params.achievementId);
       if (!achievement) {
         return res.status(404).json({ message: "Achievement not found" });
       }
-      
+
       const unlocked = await storage.unlockAchievement({
         characterId: req.params.id,
         achievementId: req.params.achievementId,
         unlockedAt: Date.now()
       });
-      
+
       if (!unlocked) {
         return res.status(409).json({ message: "Achievement already unlocked" });
       }
-      
+
       res.json(unlocked);
     } catch (error: any) {
       res.status(500).json({ message: error.message });

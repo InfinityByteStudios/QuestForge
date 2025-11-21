@@ -1,6 +1,11 @@
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
+import { validateEnv } from "./config/env";
+import { isAppError } from "./types/errors";
+
+// Validate environment variables before starting server
+const env = validateEnv();
 
 const app = express();
 app.use(express.json());
@@ -9,7 +14,7 @@ app.use(express.urlencoded({ extended: false }));
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
+  let capturedJsonResponse: Record<string, unknown> | undefined = undefined;
 
   const originalResJson = res.json;
   res.json = function (bodyJson, ...args) {
@@ -39,12 +44,28 @@ app.use((req, res, next) => {
 (async () => {
   const server = await registerRoutes(app);
 
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
+  // Global error handler with proper typing
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    // Handle app errors with proper status codes
+    if (isAppError(err)) {
+      return res.status(err.statusCode).json({
+        message: err.message,
+        error: process.env.NODE_ENV === 'development' ? err.stack : undefined
+      });
+    }
 
-    res.status(status).json({ message });
-    throw err;
+    // Log unexpected errors
+    log(`❌ Unexpected error: ${err.message}`);
+    if (process.env.NODE_ENV === 'development') {
+      console.error(err);
+    }
+
+    // Don't expose internal errors in production
+    const message = process.env.NODE_ENV === 'development'
+      ? err.message
+      : 'Internal Server Error';
+
+    res.status(500).json({ message });
   });
 
   // importantly only setup vite in development and after
@@ -63,7 +84,13 @@ app.use((req, res, next) => {
   const port = parseInt(process.env.PORT || '5000', 10);
   // On Windows, SO_REUSEPORT is not supported and will throw ENOTSUP
   // Only enable reusePort on non-Windows platforms.
-  const listenOptions: any = {
+  interface ListenOptions {
+    port: number;
+    host: string;
+    reusePort?: boolean;
+  }
+
+  const listenOptions: ListenOptions = {
     port,
     host: process.platform === "win32" ? "127.0.0.1" : "0.0.0.0",
   };
