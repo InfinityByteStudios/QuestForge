@@ -16,7 +16,7 @@ export type TileType =
   | 'grave' | 'torch' | 'chest' | 'crop' | 'bones';
 
 const BLOCKED: ReadonlySet<TileType> = new Set<TileType>([
-  'water', 'tree', 'rock', 'roof', 'wall', 'door', 'pillar', 'sign',
+  'water', 'tree', 'rock', 'roof', 'wall', 'pillar', 'sign',
   'fence', 'well', 'bush', 'statue', 'lantern', 'crate', 'barrel', 'campfire',
   'stump', 'banner', 'grave', 'torch', 'chest',
 ]);
@@ -90,10 +90,25 @@ export function regionAt(tx: number, ty: number): RegionId | null {
   return null;
 }
 
+/** The walkable door tile of a shop building: step on it (or press E beside it) to go inside. */
+export function shopDoor(id: ShopId): { x: number; y: number } {
+  const b = SHOPS[id].building;
+  return { x: b.x + 1, y: b.y + b.h - 1 };
+}
+
+/** The shop whose door tile is exactly (tx, ty), if any. */
+export function shopDoorAt(tx: number, ty: number): ShopId | null {
+  for (const id of Object.keys(SHOPS) as ShopId[]) {
+    const d = shopDoor(id);
+    if (d.x === tx && d.y === ty) return id;
+  }
+  return null;
+}
+
 /** The zone (location) a tile belongs to: a shop plaza if on one, else its region. */
 export function zoneAt(tx: number, ty: number): ZoneId | null {
   for (const id of Object.keys(SHOPS) as ShopId[]) {
-    if (inRect(SHOPS[id].plaza, tx, ty)) return id;
+    if (inRect(SHOPS[id].plaza, tx, ty) || (tx === shopDoor(id).x && ty === shopDoor(id).y)) return id;
   }
   return regionAt(tx, ty);
 }

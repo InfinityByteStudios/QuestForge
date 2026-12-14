@@ -47,11 +47,11 @@ const STEPS: Step[] = [
   },
   {
     title: 'HEAL UP',
-    body: 'Press Q to drink a potion (or eat a herb) when you are hurt. Buy more at any SHOP, or brew your own from herbs with C.',
+    body: 'Press Q to drink a potion (or eat a herb) when you are hurt. Buy more inside any SHOP, or brew your own from herbs with C.',
   },
   {
     title: 'TREASURE & SHOPS',
-    body: 'Glittering chests are hidden all over the map, and each opens once. Stand on a shop plaza to buy and sell. The Dark Forest opens at level 5 and the Ancient Ruins at level 15.',
+    body: 'Glittering chests are hidden all over the map, and each opens once. Walk through a shop door (or press E beside it) to buy, sell, rest at the inn and visit the blacksmith. The Dark Forest opens at level 5 and the Ancient Ruins at level 15.',
   },
   {
     title: 'YOU ARE READY!',

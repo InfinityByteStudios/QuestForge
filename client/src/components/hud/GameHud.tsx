@@ -271,14 +271,14 @@ export function GameHud({ character }: { character: Character }) {
       </div>
 
       {/* Interaction prompt */}
-      {!hideMost && !state.dialogNpcId && (snap.nearNpc || snap.nearChest) && (
+      {!hideMost && !state.dialogNpcId && (snap.nearNpc || snap.nearChest || snap.nearDoor) && (
         <div className="absolute left-1/2 -translate-x-1/2 bottom-[92px] sm:bottom-[88px] pointer-events-auto">
           <button
             type="button" onClick={() => { runtime.request.interact = true; }}
             className="qf-hud px-4 py-2 text-[10px] text-accent flex items-center gap-2" data-testid="button-interact"
           >
             <span className="bg-black border border-accent px-1.5 py-0.5 text-white">E</span>
-            {npc ? `TALK TO ${npc.name.toUpperCase()}` : 'OPEN CHEST'}
+            {npc ? `TALK TO ${npc.name.toUpperCase()}` : snap.nearChest ? 'OPEN CHEST' : 'ENTER SHOP'}
           </button>
         </div>
       )}

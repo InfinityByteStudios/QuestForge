@@ -21,6 +21,8 @@ export const runtime = {
   nearNpc: null as string | null,
   /** Chest (id) the player is standing next to. */
   nearChest: null as string | null,
+  /** Shop (id) whose door the player is standing at. */
+  nearDoor: null as string | null,
   openedChests: new Set<string>(),
   /** Counters the tutorial listens to. */
   stats: { steps: 0, clicksToTravel: 0, talked: 0, fights: 0 },
@@ -34,6 +36,7 @@ export function resetRuntime() {
   runtime.waypoint = null;
   runtime.nearNpc = null;
   runtime.nearChest = null;
+  runtime.nearDoor = null;
   runtime.openedChests = new Set();
   runtime.stats = { steps: 0, clicksToTravel: 0, talked: 0, fights: 0 };
 }

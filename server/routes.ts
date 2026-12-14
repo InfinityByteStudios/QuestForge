@@ -741,6 +741,74 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
+  // Inn: pay gold to restore full health. Only available in a shop building.
+  app.post("/api/characters/:id/inn/rest", async (req, res) => {
+    try {
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) return res.status(404).json({ message: 'Character not found' });
+      if (!character.currentLocationId.endsWith('_shop')) {
+        return res.status(400).json({ message: 'You need to be inside a shop to rest' });
+      }
+      if (character.health >= character.maxHealth) return res.status(400).json({ message: 'You are already fully rested' });
+      const cost = 5 + character.level * 3;
+      if (character.gold < cost) return res.status(400).json({ message: `Resting costs ${cost} gold` });
+      const updated = await storage.updateCharacter(character.id, { gold: character.gold - cost, health: character.maxHealth });
+      res.json({ character: updated, cost });
+    } catch (error: any) {
+      res.status(400).json({ message: error.message });
+    }
+  });
+
+  // Blacksmith: permanent stat training for gold. Price rises with the stat.
+  app.post("/api/characters/:id/forge", async (req, res) => {
+    try {
+      const stat = String(req.body?.stat || '');
+      if (stat !== 'strength' && stat !== 'defense') return res.status(400).json({ message: 'Unknown upgrade' });
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) return res.status(404).json({ message: 'Character not found' });
+      if (!character.currentLocationId.endsWith('_shop')) {
+        return res.status(400).json({ message: 'You need to be inside a shop to use the blacksmith' });
+      }
+      const current = character[stat];
+      const cost = 40 + current * 15;
+      if (character.gold < cost) return res.status(400).json({ message: `This upgrade costs ${cost} gold` });
+      const updated = await storage.updateCharacter(character.id, { gold: character.gold - cost, [stat]: current + 1 });
+      res.json({ character: updated, stat, cost });
+    } catch (error: any) {
+      res.status(400).json({ message: error.message });
+    }
+  });
+
+  // Sell every spare (unequipped) weapon and armor piece at once.
+  app.post("/api/characters/:id/shop/sell-spare", async (req, res) => {
+    try {
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) return res.status(404).json({ message: 'Character not found' });
+      if (!character.currentLocationId.endsWith('_shop')) {
+        return res.status(400).json({ message: 'You need to be inside a shop to sell' });
+      }
+      const equippedIds = Object.values(character.equipment || {});
+      let gold = 0, count = 0;
+      const inventory: typeof character.inventory = [];
+      for (const entry of character.inventory || []) {
+        if (entry.type !== 'weapon' && entry.type !== 'armor') { inventory.push(entry); continue; }
+        const keep = equippedIds.includes(entry.id) ? 1 : 0;
+        const sellQty = entry.quantity - keep;
+        if (sellQty > 0) {
+          const item = await storage.getItem(entry.id);
+          gold += Math.max(1, Math.floor(((item?.sellValue) || 2) / 2)) * sellQty;
+          count += sellQty;
+        }
+        if (keep > 0) inventory.push({ ...entry, quantity: keep });
+      }
+      if (count === 0) return res.status(400).json({ message: 'You have no spare gear to sell' });
+      const updated = await storage.updateCharacter(character.id, { gold: character.gold + gold, inventory });
+      res.json({ character: updated, count, gold });
+    } catch (error: any) {
+      res.status(400).json({ message: error.message });
+    }
+  });
+
   // Crafting
   app.post("/api/characters/:id/craft", async (req, res) => {
     try {

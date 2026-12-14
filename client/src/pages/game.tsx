@@ -48,7 +48,6 @@ export default function GamePage() {
     return () => { document.body.style.overflow = prev; };
   }, []);
 
-  const inShop = !!character && ['village_shop', 'dark_forest_shop', 'ruins_shop'].includes(character.currentLocationId);
   const cid = state.characterId;
 
   return (
@@ -57,12 +56,6 @@ export default function GamePage() {
         <>
           <WalkableWorld />
           <GameHud character={character} />
-
-          {inShop && !state.panel && !state.dialogNpcId && (
-            <div className="absolute z-20 right-2 sm:right-3 top-[210px] sm:top-[230px] w-[min(20rem,calc(100%-1rem))]">
-              <ShopPanel />
-            </div>
-          )}
 
           {state.dialogNpcId && <DialogBox npcId={state.dialogNpcId} />}
 
@@ -74,6 +67,7 @@ export default function GamePage() {
               </div>
             </PanelFrame>
           )}
+          {state.panel === 'shop' && <PanelFrame title="SHOP" icon="🛒"><ShopPanel /></PanelFrame>}
           {state.panel === 'quests' && <PanelFrame title="QUEST LOG" icon="📜"><QuestPanel characterId={cid} /></PanelFrame>}
           {state.panel === 'achievements' && <PanelFrame title="ACHIEVEMENTS" icon="🏆"><AchievementsPanel characterId={cid} /></PanelFrame>}
           {state.panel === 'crafting' && <PanelFrame title="CRAFTING" icon="⚗️"><CraftingPanel /></PanelFrame>}
