@@ -4,7 +4,7 @@ import type { Character, CharacterQuest, CombatSession, Enemy, Location, Quest }
 import { levelFromExperience } from '@shared/leveling';
 import {
   TILE, WORLD_W, WORLD_H, REGIONS, ZONE_SPAWN, ZONE_INFO, BOSS_SPAWN,
-  collidesBox, zoneAt, zoneAtPx, zonesOverlapping, tileCenter, pickSpawnTiles, isZoneId, findPath,
+  collidesBox, zoneAt, zoneAtPx, shopDoor, shopDoorAt, SHOPS, zonesOverlapping, tileCenter, pickSpawnTiles, isZoneId, findPath,
   type ZoneId, type RegionId,
 } from '@shared/world';
 import { NPCS } from '@shared/npcs';
@@ -67,6 +67,7 @@ interface WorldState {
   engaged: { uid: string; xpBefore: number } | null;
   starting: boolean;
   banner: { text: string; sub?: string; until: number } | null;
+  onDoor: boolean;
   lastGateMsg: number;
   path: Array<{ x: number; y: number }>;
   pathStuck: number;
@@ -143,7 +144,7 @@ export function WalkableWorld() {
     charId: null, ready: false, px: 0, py: 0, dir: 'down', moving: false,
     zone: 'village', confirmedZone: null, inFlight: false, nextSyncAt: 0,
     entities: [], spawnKey: '', keys: new Set(), graceUntil: 0, engaged: null,
-    starting: false, banner: null, lastGateMsg: 0, path: [], pathStuck: 0, pendingTalk: null,
+    starting: false, onDoor: false, banner: null, lastGateMsg: 0, path: [], pathStuck: 0, pendingTalk: null,
     dest: null, floaters: [], nextWaypointAt: 0, nextRuntimeSyncAt: 0, busy: false, camX: 0, camY: 0,
   });
 
@@ -416,6 +417,9 @@ export function WalkableWorld() {
         latest.current.dispatch({ type: 'SET_DIALOG', payload: runtime.nearNpc });
       } else if (runtime.nearChest) {
         openChest(runtime.nearChest);
+      } else if (runtime.nearDoor) {
+        g.path = []; g.dest = null;
+        latest.current.dispatch({ type: 'SET_PANEL', payload: 'shop' });
       }
     };
 
@@ -666,6 +670,19 @@ export function WalkableWorld() {
         if (d < cd) { cd = d; nearChest = ch.id; }
       }
       runtime.nearChest = nearNpc ? null : nearChest;
+      let nearDoor: string | null = null;
+      for (const id of Object.keys(SHOPS) as Array<keyof typeof SHOPS>) {
+        const d = shopDoor(id), c = tileCenter(d.x, d.y);
+        if (Math.hypot(c.x - g.px, c.y - g.py) < TILE * 1.4) nearDoor = id;
+      }
+      runtime.nearDoor = nearNpc || nearChest ? null : nearDoor;
+      // Stepping onto a door tile walks you inside
+      const onDoor = shopDoorAt(Math.floor(g.px / TILE), Math.floor(g.py / TILE));
+      if (onDoor && !g.onDoor && !blocked) {
+        g.path = []; g.dest = null;
+        latest.current.dispatch({ type: 'SET_PANEL', payload: 'shop' });
+      }
+      g.onDoor = !!onDoor;
 
       if (runtime.request.interact) { runtime.request.interact = false; interact(); }
       if (runtime.request.potion) { runtime.request.potion = false; quaffPotion(); }

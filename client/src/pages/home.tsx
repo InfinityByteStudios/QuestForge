@@ -112,6 +112,11 @@ export default function HomePage() {
         <p className="mt-8 text-[8px] text-white/40 text-center">
           WASD / ARROWS TO WALK · TOUCH AN ENEMY TO FIGHT
         </p>
+
+        <img
+          src="/glitchrealm-badge.svg" width={300} height={56} alt="Affiliated with GlitchRealm"
+          className="mt-6 mx-auto max-w-full h-auto" data-testid="badge-glitchrealm"
+        />
       </div>
 
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}

@@ -1,4 +1,4 @@
-export type PanelId = 'inventory' | 'quests' | 'achievements' | 'crafting' | 'map' | 'menu' | 'help';
+export type PanelId = 'inventory' | 'quests' | 'achievements' | 'crafting' | 'map' | 'menu' | 'help' | 'shop';
 
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 4;
