@@ -266,13 +266,13 @@ export function GameHud({ character }: { character: Character }) {
       )}
 
       {/* Bottom left: what just happened */}
-      <div className="absolute left-2 sm:left-3 bottom-[88px] sm:bottom-3 hidden sm:block">
+      <div className="absolute left-2 sm:left-3 bottom-[88px] sm:bottom-3 hidden lg:block max-w-[28vw]">
         <ActionFeed />
       </div>
 
       {/* Interaction prompt */}
       {!hideMost && !state.dialogNpcId && (snap.nearNpc || snap.nearChest || snap.nearDoor) && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-[92px] sm:bottom-[88px] pointer-events-auto">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-[92px] sm:bottom-[88px] z-20 pointer-events-auto">
           <button
             type="button" onClick={() => { runtime.request.interact = true; }}
             className="qf-hud px-4 py-2 text-[10px] text-accent flex items-center gap-2" data-testid="button-interact"
@@ -298,7 +298,7 @@ export function GameHud({ character }: { character: Character }) {
       </div>
 
       {snap.waypointLabel && !hideMost && (
-        <div className="absolute left-1/2 -translate-x-1/2 top-14 sm:top-[72px] hidden sm:block">
+        <div className="absolute left-1/2 -translate-x-1/2 top-14 sm:top-[72px] hidden lg:block">
           <div className="text-[8px] text-accent bg-black/60 px-3 py-1">➤ TRACKING: {snap.waypointLabel.toUpperCase()}</div>
         </div>
       )}
