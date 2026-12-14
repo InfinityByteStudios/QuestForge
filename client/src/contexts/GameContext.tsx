@@ -11,6 +11,7 @@ type GameAction =
   | { type: 'SET_CHARACTER_ID'; payload: string }
   | { type: 'SET_VIEW'; payload: GameState['currentView'] }
   | { type: 'TOGGLE_CHARACTER_CREATION' }
+  | { type: 'SET_CHARACTER_CREATION'; payload: boolean }
   | { type: 'TOGGLE_INVENTORY' }
   | { type: 'ADD_ACTION_LOG'; payload: ActionLogEntry }
   | { type: 'CLEAR_ACTION_LOG' };
@@ -30,6 +31,8 @@ function gameReducer(state: GameState, action: GameAction): GameState {
       return { ...state, currentView: action.payload };
     case 'TOGGLE_CHARACTER_CREATION':
       return { ...state, showCharacterCreation: !state.showCharacterCreation };
+    case 'SET_CHARACTER_CREATION':
+      return { ...state, showCharacterCreation: action.payload };
     case 'TOGGLE_INVENTORY':
       return { ...state, showInventory: !state.showInventory };
     case 'ADD_ACTION_LOG':

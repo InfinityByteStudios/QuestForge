@@ -20,8 +20,6 @@ export function CombatPanel() {
     refetchIntervalInBackground: true
   });
   
-  // Debug logging
-
   const { data: enemy } = useQuery<Enemy>({
     queryKey: ['/api/enemies', combat?.enemyId],
     enabled: !!combat?.enemyId
@@ -176,9 +174,6 @@ export function CombatPanel() {
         <h2 className="text-accent text-xs mb-3">COMBAT STATUS</h2>
         <div className="text-xs text-center mb-3">
           <div data-testid="text-combat-status">No Active Combat</div>
-          <div className="text-xs text-muted-foreground mt-1">
-            Debug: Combat={combat ? 'exists' : 'null'}, Enemy={enemy ? 'exists' : 'null'}, Loading={combatLoading ? 'yes' : 'no'}
-          </div>
         </div>
         
         <div className="space-y-1 opacity-50">

@@ -1,7 +1,6 @@
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { GooglePixelIcon, GithubPixelIcon } from '@/components/PixelIcons';
 import { Separator } from '@/components/ui/separator';
 
 interface SettingsModalProps {
@@ -9,7 +8,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({ onClose }: SettingsModalProps) {
-  const { user, signInGoogle, signInGithub, signInAnonymous, signOut } = useAuth();
+  const { user, signOut } = useAuth();
 
   return (
     <Dialog open={true} onOpenChange={onClose}>
@@ -26,14 +25,12 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
           {/* Account Section */}
           <div>
             <h3 className="text-sm font-bold text-accent mb-2">ACCOUNT</h3>
-            {user ? (
+            {user && (
               <div className="space-y-3">
                 <div className="pixel-border bg-background p-3">
                   <p className="text-xs text-muted-foreground mb-1">Signed in as:</p>
-                  <p className="text-sm font-bold">{user.email || user.displayName || 'Anonymous User'}</p>
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Provider: {user.providerData[0]?.providerId || 'anonymous'}
-                  </p>
+                  <p className="text-sm font-bold">{user.name || user.email}</p>
+                  <p className="text-[10px] text-muted-foreground mt-1">{user.email}</p>
                 </div>
                 <Button
                   className="pixel-button pixel-border bg-destructive text-destructive-foreground w-full py-2 text-xs"
@@ -43,41 +40,6 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   }}
                 >
                   SIGN OUT
-                </Button>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-xs text-muted-foreground mb-2">
-                  Sign in to save your characters to the cloud
-                </p>
-                <Button
-                  className="pixel-button pixel-border bg-primary text-primary-foreground w-full py-2 text-xs flex items-center justify-center gap-2"
-                  onClick={() => {
-                    signInGoogle();
-                    onClose();
-                  }}
-                >
-                  <GooglePixelIcon className="w-4 h-4" />
-                  Sign in with Google
-                </Button>
-                <Button
-                  className="pixel-button pixel-border bg-secondary text-secondary-foreground w-full py-2 text-xs flex items-center justify-center gap-2"
-                  onClick={() => {
-                    signInGithub();
-                    onClose();
-                  }}
-                >
-                  <GithubPixelIcon className="w-4 h-4" />
-                  Sign in with GitHub
-                </Button>
-                <Button
-                  className="pixel-button pixel-border bg-ui text-foreground w-full py-2 text-xs"
-                  onClick={() => {
-                    signInAnonymous();
-                    onClose();
-                  }}
-                >
-                  Continue as Guest
                 </Button>
               </div>
             )}
@@ -107,18 +69,18 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
               <p className="text-xs">
                 {user ? (
                   <>
-                    <span className="text-accent">Cloud Save:</span> Enabled
+                    <span className="text-accent">Account Save:</span> Enabled
                     <br />
                     <span className="text-[10px] text-muted-foreground">
-                      Characters saved to Firebase
+                      Characters are linked to your account
                     </span>
                   </>
                 ) : (
                   <>
-                    <span className="text-warning">Local Save:</span> Active
+                    <span className="text-warning">Guest Save:</span> Active
                     <br />
                     <span className="text-[10px] text-muted-foreground">
-                      Characters saved to browser only
+                      Sign in to access your characters on other devices
                     </span>
                   </>
                 )}

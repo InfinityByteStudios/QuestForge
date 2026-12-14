@@ -1,23 +1,58 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage";
+import { storage } from "./store";
+import { attachUser, requireUser } from "./auth";
 import {
   insertCharacterSchema,
   moveCharacterSchema,
   combatActionSchema,
   useItemSchema,
   equipItemSchema
-} from "@shared/schema";
-import { applyLevelUps, levelFromExperience } from "@shared/leveling";
-import {
-  NotFoundError,
-  ValidationError,
-  CombatError,
-  ShopError,
-  ConflictError
-} from "./types/errors";
+} from "../shared/schema";
+import { applyLevelUps, levelFromExperience } from "../shared/leveling";
 
-export async function registerRoutes(app: Express): Promise<Server> {
+const updateCharacterSchema = insertCharacterSchema.partial().strict();
+
+/**
+ * Registers every /api route on the given app. Shared by the local Express
+ * server and the Netlify Function so both expose exactly the same API.
+ */
+export function registerApiRoutes(app: Express): void {
+  // Identify the player from their Neon Auth token. Game data is tied to an account,
+  // so every character route requires sign-in and only the owner may touch a character.
+  app.use("/api", attachUser);
+  app.use("/api/characters", requireUser);
+  app.use("/api/characters/:id", async (req, res, next) => {
+    try {
+      const owner = await storage.getCharacterOwner(req.params.id);
+      if (owner === req.userId) return next();
+      // No owner: either the character doesn't exist (let the route answer 404) or it
+      // predates accounts and belongs to nobody who can prove it.
+      if (owner === null && !(await storage.getCharacter(req.params.id))) return next();
+      return res.status(403).json({ message: "This character belongs to another player" });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Characters owned by the signed-in player
+  app.get("/api/characters", async (req, res) => {
+    try {
+      const characters = await storage.listCharactersByUser(req.userId!);
+      res.json(characters);
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.delete("/api/characters/:id", async (req, res) => {
+    try {
+      await storage.deleteCharacter(req.params.id);
+      res.json({ message: "Character deleted" });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
 
   // Character routes
   app.post("/api/characters", async (req, res) => {
@@ -36,11 +71,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         defense: parsed.defense ?? 10,
         gold: parsed.gold ?? 0,
         unspentPoints: parsed.unspentPoints ?? 0,
-        currentLocationId: parsed.currentLocationId ?? 'starting_village',
+        currentLocationId: parsed.currentLocationId ?? 'village',
         equipment: parsed.equipment ?? {},
         inventory: parsed.inventory ?? []
       };
-      const character = await storage.createCharacter(characterData);
+      const character = await storage.createCharacter(characterData, req.userId!);
       res.json(character);
     } catch (error: any) {
       res.status(400).json({ message: error.message });
@@ -66,7 +101,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.patch("/api/characters/:id", async (req, res) => {
     try {
-      const character = await storage.updateCharacter(req.params.id, req.body);
+      const updates = updateCharacterSchema.parse(req.body);
+      const character = await storage.updateCharacter(req.params.id, updates);
       res.json(character);
     } catch (error: any) {
       res.status(400).json({ message: error.message });
@@ -99,6 +135,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/characters/:id/move", async (req, res) => {
     try {
       const { locationId } = moveCharacterSchema.parse(req.body);
+      const [current, location] = await Promise.all([
+        storage.getCharacter(req.params.id),
+        storage.getLocation(locationId)
+      ]);
+      if (!current) return res.status(404).json({ message: "Character not found" });
+      if (!location || !location.accessible) {
+        return res.status(404).json({ message: "Location not found" });
+      }
+      // Level gates are enforced here too, not just in the client
+      if (levelFromExperience(current.experience) < location.levelRecommendation) {
+        return res.status(403).json({
+          message: `You need level ${location.levelRecommendation} to enter ${location.name}`
+        });
+      }
       const character = await storage.updateCharacter(req.params.id, {
         currentLocationId: locationId
       });
@@ -130,6 +180,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/characters/:id/quests", async (req, res) => {
     try {
+      const quest = await storage.getQuest(req.body?.questId);
+      if (!quest) return res.status(404).json({ message: "Quest not found" });
+      const existing = (await storage.getCharacterQuests(req.params.id))
+        .find(q => q.questId === quest.id && (q.active || q.completed));
+      if (existing) return res.status(409).json({ message: "Quest already accepted" });
       const characterQuest = await storage.createCharacterQuest({
         characterId: req.params.id,
         questId: req.body.questId,
@@ -145,6 +200,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.delete("/api/characters/:id/quests/:questId", async (req, res) => {
     try {
+      const owned = (await storage.getCharacterQuests(req.params.id)).some(q => q.id === req.params.questId);
+      if (!owned) return res.status(404).json({ message: "Quest not found" });
       await storage.deleteCharacterQuest(req.params.questId);
       res.json({ message: "Quest abandoned successfully" });
     } catch (error: any) {
@@ -163,50 +220,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!enemy || !character) return res.json(combat); // leave as-is
 
       // Skip auto-attacks for training dummy
-      if (enemy.id !== 'training_dummy') {
-        const now = Date.now();
-        if (combat.nextEnemyAttackAt && now >= combat.nextEnemyAttackAt && combat.active) {
-          // Re-fetch latest session to avoid race with victory/deletion
-          const latest = await storage.getCombatSession(req.params.id);
-          if (!latest || !latest.active) {
-            // Session ended or deactivated; return current state
-            const updated = await storage.getCombatSession(req.params.id);
-            return res.json(updated || null);
-          }
-          // Ensure enemy still "alive" in session
-          if ((latest as any).enemyHealth !== undefined && (latest as any).enemyHealth <= 0) {
-            return res.json(latest);
-          }
+      const now = Date.now();
+      if (enemy.id !== 'training_dummy' && combat.active && combat.nextEnemyAttackAt && now >= combat.nextEnemyAttackAt && combat.enemyHealth > 0) {
+        const characterLevelFactor = Math.floor(character.level * 0.2);
+        const randComponent = Math.floor(Math.random() * Math.max(4, Math.ceil(enemy.attack * 0.5)));
+        const raw = (enemy.attack * 0.7) + randComponent + characterLevelFactor;
+        const defenseMitigation = Math.floor(character.defense * 0.5);
+        const computed = Math.max(1, Math.floor(raw - defenseMitigation));
+        // Schedule next attack between 3.5s - 6s for less drain
+        const nextIn = 3500 + Math.floor(Math.random() * 2500);
 
-          // Perform an auto-attack with slightly lower average damage
-          const characterLevelFactor = Math.floor(character.level * 0.2);
-          const randComponent = Math.floor(Math.random() * Math.max(4, Math.ceil(enemy.attack * 0.5)));
-          const raw = (enemy.attack * 0.7) + randComponent + characterLevelFactor;
-          const defenseMitigation = Math.floor(character.defense * 0.5);
-          const computed = Math.max(1, Math.floor(raw - defenseMitigation));
-          const newHealth = Math.max(0, character.health - computed);
+        // Only one concurrent poll wins this claim, so an attack is never applied twice.
+        const claimed = await storage.claimEnemyAttack(combat.id, combat.nextEnemyAttackAt, {
+          lastEnemyAttackAt: now,
+          lastEnemyAttackDamage: computed,
+          nextEnemyAttackAt: now + nextIn
+        });
+        if (claimed) {
+          const fresh = (await storage.getCharacter(character.id)) ?? character;
+          const newHealth = Math.max(0, fresh.health - computed);
           await storage.updateCharacter(character.id, { health: newHealth });
-
-          // Schedule next attack between 3.5s - 6s for less drain
-          const nextIn = 3500 + Math.floor(Math.random() * 2500);
-          try {
-            await storage.updateCombatSession(latest.id, {
-              lastEnemyAttackAt: now,
-              lastEnemyAttackDamage: computed,
-              nextEnemyAttackAt: now + nextIn
-            });
-          } catch {
-            // Session might have been removed concurrently; ignore
-            return res.json(null);
-          }
-
-          // If character dies, end combat
           if (newHealth <= 0) {
-            await storage.deleteCombatSession(latest.id);
-            return res.json({
-              message: "You have been defeated!",
-              defeated: true
-            });
+            await storage.deleteCombatSession(combat.id);
+            return res.json({ message: "You have been defeated!", defeated: true });
           }
         }
       }
@@ -305,14 +341,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
           await storage.updateCombatSession(combat.id, { active: false, enemyHealth: newEnemyHealth });
         } catch { }
         await storage.deleteCombatSession(combat.id);
-        const newExp = character.experience + enemy.experience;
-        let newGold = character.gold + enemy.gold;
+        // Quest kill progress & completion (kill quests only)
+        let extraQuestGold = 0;
+        let extraQuestExp = 0;
+        const gainedItems: { id: string; quantity: number }[] = [];
+        try {
+          const allQuests = await storage.getAllQuests();
+          const characterQuests = await storage.getCharacterQuests(character.id);
+          for (const cq of characterQuests) {
+            if (cq.completed) continue;
+            const quest = allQuests.find(q => q.id === cq.questId);
+            if (!quest || quest.type !== 'kill' || quest.target !== enemy.id) continue;
+            const newProgress = Math.min(quest.targetAmount, cq.progress + 1);
+            if (newProgress >= quest.targetAmount) {
+              await storage.updateCharacterQuest(cq.id, { progress: newProgress, completed: true, active: false });
+              extraQuestGold += quest.reward.gold || 0;
+              extraQuestExp += quest.reward.experience || 0;
+              if (quest.reward.items) gainedItems.push(...quest.reward.items);
+            } else {
+              await storage.updateCharacterQuest(cq.id, { progress: newProgress });
+            }
+          }
+        } catch (err) {
+          console.error('Quest progress update failed:', err);
+        }
 
-        // Determine level ups & stat points reward
+        // Quest XP counts toward levelling, so total it before deriving the level
+        const newExp = character.experience + enemy.experience + extraQuestExp;
+        let newGold = character.gold + enemy.gold + extraQuestGold;
+
         const { level: newLevel, statPointsGained } = applyLevelUps(character.level, newExp);
-        const existingUnspent = (character as any).unspentPoints || 0;
+        const existingUnspent = character.unspentPoints || 0;
 
-        // If level up occurred: restore health to max and give a small gold bonus (e.g., 5 per level gained) and optionally increase max health slightly (e.g., +5 per level gained)
+        // Level up: +5 max HP and +5 gold per level; full heal through level 5
         const levelsGained = newLevel - character.level;
         let newMaxHealth = character.maxHealth;
         let newHealth = character.health;
@@ -320,72 +381,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (levelsGained > 0) {
           const gainedMax = 5 * levelsGained;
           newMaxHealth = Math.min(MAX_HEALTH, character.maxHealth + gainedMax);
-          // Full heal only if newLevel <= 5; otherwise keep current health but add the gained max (so effectively +gainedMax HP, not exceeding new max)
-          if (newLevel <= 5) {
-            newHealth = newMaxHealth; // early game generosity
-          } else {
-            // Add only the extra max increase; don't heal existing missing portion
-            const tentative = character.health + gainedMax;
-            newHealth = Math.min(tentative, newMaxHealth);
-          }
-          newGold += 5 * levelsGained; // bonus gold for leveling
+          newHealth = newLevel <= 5
+            ? newMaxHealth
+            : Math.min(character.health + gainedMax, newMaxHealth);
+          newGold += 5 * levelsGained;
         }
-        // Clamp in case of external modifications
         newMaxHealth = Math.min(newMaxHealth, MAX_HEALTH);
         newHealth = Math.min(newHealth, newMaxHealth);
 
-        // Quest kill progress & completion handling
-        // For simplicity: iterate character quests in memory (only kill type implemented here)
-        let extraQuestGold = 0;
-        let extraQuestExp = 0;
-        const gainedItems: { id: string; quantity: number }[] = [];
-        const characterQuests = await storage.getCharacterQuests(character.id).catch(() => []);
-        for (const cq of characterQuests) {
-          // Need quest data; currently only have questId reference
-          // We'll pull from storage quests map indirectly by calling getQuest via storage (not exposed; using workaround not available) -> skipping unless quest target matches enemy.id.
-          // Since storage lacks direct API for single quest retrieval in routes (it does: getQuest), we import it above.
-        }
-        // NOTE: Minimal quest reward system due to limited existing quest assignment flow: detect quests whose target equals enemy.id.
-        // To avoid multiple storage calls per quest, we'll fetch all quests once.
-        try {
-          const allQuests = await storage.getAllQuests();
-          for (const quest of allQuests) {
-            if (quest.type === 'kill' && quest.target === enemy.id) {
-              // Find character quest entry
-              const cqs = await storage.getCharacterQuests(character.id);
-              const match = cqs.find(q => q.questId === quest.id && !q.completed);
-              if (match) {
-                const newProgress = match.progress + 1;
-                await storage.updateCharacterQuest(match.id, { progress: newProgress });
-                if (newProgress >= quest.targetAmount) {
-                  // Complete quest
-                  await storage.updateCharacterQuest(match.id, { completed: true, active: false });
-                  extraQuestGold += quest.reward.gold || 0;
-                  extraQuestExp += quest.reward.experience || 0;
-                  if (quest.reward.items) {
-                    gainedItems.push(...quest.reward.items);
-                  }
-                }
-              }
-            }
-          }
-        } catch { }
-
-        let finalExp = newExp + extraQuestExp;
-        let finalGold = newGold + extraQuestGold;
-
-        // Apply gained items to inventory
-        let finalInventory = [...(character.inventory || [])];
-        if (gainedItems.length > 0) {
-          for (const gi of gainedItems) {
-            const existingInv = finalInventory.find(i => i.id === gi.id);
-            if (existingInv) existingInv.quantity += gi.quantity; else finalInventory.push({ id: gi.id, name: gi.id, type: 'misc', quantity: gi.quantity, icon: '🎁' });
+        // Apply quest reward items to inventory using their real item data
+        const finalInventory = (character.inventory || []).map(i => ({ ...i }));
+        for (const gi of gainedItems) {
+          const existingInv = finalInventory.find(i => i.id === gi.id);
+          if (existingInv) {
+            existingInv.quantity += gi.quantity;
+          } else {
+            const def = await storage.getItem(gi.id);
+            finalInventory.push({
+              id: gi.id,
+              name: def?.name ?? gi.id,
+              type: def?.type ?? 'misc',
+              quantity: gi.quantity,
+              icon: def?.icon ?? '🎁'
+            });
           }
         }
 
         const updated = await storage.updateCharacter(req.params.id, {
           experience: newExp,
-          gold: finalGold,
+          gold: newGold,
           level: newLevel,
           maxHealth: newMaxHealth,
           health: newHealth,
@@ -603,18 +627,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const newEquipment = { ...(character.equipment as any), [slot]: itemId };
       const updated = await storage.updateCharacter(character.id, { equipment: newEquipment });
       return res.json({ character: updated, message: `Equipped ${item.name}` });
-    } catch (error) {
-      if (error instanceof NotFoundError || error instanceof ValidationError) {
-        throw error;
-      }
-      if (error instanceof Error) {
-        throw new ValidationError(error.message);
-      }
-      throw new ValidationError('Failed to equip item');
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || 'Failed to equip item' });
     }
   });
 
   // Enemy routes
+  app.get("/api/enemies", async (req, res) => {
+    try {
+      res.json(await storage.getAllEnemies());
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
   app.get("/api/enemies/:id", async (req, res) => {
     try {
       const enemy = await storage.getEnemy(req.params.id);
@@ -642,7 +668,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const character = await storage.getCharacter(req.params.id);
       if (!character) return res.status(404).json({ message: 'Character not found' });
       const now = Date.now();
-      const nextAllowed = storage.getExploreCooldown(character.id);
+      const nextAllowed = await storage.getExploreCooldown(character.id);
       if (now < nextAllowed) {
         return res.status(429).json({ message: 'Explore on cooldown', retryAt: nextAllowed });
       }
@@ -650,7 +676,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const locationEnemies = await storage.getEnemiesByLocation(character.currentLocationId);
       const allEnemies = await storage.getAllEnemies();
       const dummy = allEnemies.find(e => e.id === 'training_dummy');
-      const poolMap: Record<string, any> = {};
+      const poolMap: Record<string, (typeof locationEnemies)[number]> = {};
       for (const e of locationEnemies) poolMap[e.id] = e;
       if (dummy) poolMap[dummy.id] = dummy;
       const pool = Object.values(poolMap);
@@ -660,7 +686,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const selection = shuffled.slice(0, Math.min(count, shuffled.length));
       // Set cooldown (e.g., 5 seconds)
       const cooldownMs = 5000;
-      storage.setExploreCooldown(character.id, now + cooldownMs);
+      await storage.setExploreCooldown(character.id, now + cooldownMs);
       res.json({ enemies: selection, cooldownMs, nextAllowed: now + cooldownMs });
     } catch (error: any) {
       res.status(500).json({ message: error.message });
@@ -714,6 +740,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  const httpServer = createServer(app);
-  return httpServer;
+}
+
+export async function registerRoutes(app: Express): Promise<Server> {
+  registerApiRoutes(app);
+  return createServer(app);
 }

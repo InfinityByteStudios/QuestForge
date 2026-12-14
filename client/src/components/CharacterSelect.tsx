@@ -3,8 +3,6 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { useGame } from '@/contexts/GameContext';
 import { apiRequest } from '@/lib/queryClient';
-import { getUserCharactersList, deleteUserCharacter } from '@/lib/firebase';
-import { getUserCharactersListFirestore, deleteUserCharacterFirestore } from '@/lib/firestore-saves';
 import type { Character } from '@shared/schema';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -33,47 +31,28 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
   const [, setLocation] = useLocation();
   const [showCreation, setShowCreation] = useState(false);
   const [deleteCharacterId, setDeleteCharacterId] = useState<string | null>(null);
-  const [cloudCharacters, setCloudCharacters] = useState<Array<{ id: string; name: string; level: number; class: string }>>([]);
-  const [localCharacters, setLocalCharacters] = useState<Array<{ id: string; name: string; level: number; class: string }>>([]);
+  const [characters, setCharacters] = useState<Array<{ id: string; name: string; level: number; class: string }>>([]);
+  const [loading, setLoading] = useState(true);
 
-  // Load cloud characters if user is signed in
+  // Every character on the signed-in account, loaded from the server
   useEffect(() => {
-    if (user) {
-      const loadCloudCharacters = async () => {
-        try {
-          let chars = await getUserCharactersListFirestore(user.uid);
-          if (!chars || chars.length === 0) {
-            chars = await getUserCharactersList(user.uid);
-          }
-          setCloudCharacters(chars);
-        } catch (error) {
-          console.error('Error loading cloud characters:', error);
-        }
-      };
-      loadCloudCharacters();
-    }
-  }, [user]);
-
-  // Load local characters from localStorage
-  useEffect(() => {
-    const localIds = localStorage.getItem('localCharacterIds');
-    if (localIds) {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
       try {
-        const ids = JSON.parse(localIds) as string[];
-        const chars = ids.map(id => {
-          const data = localStorage.getItem(`character_${id}`);
-          if (data) {
-            const char = JSON.parse(data);
-            return { id, name: char.name, level: char.level, class: char.class };
-          }
-          return null;
-        }).filter(Boolean) as Array<{ id: string; name: string; level: number; class: string }>;
-        setLocalCharacters(chars);
+        const resp = await apiRequest('GET', '/api/characters');
+        const list = (await resp.json()) as Character[];
+        if (!cancelled) setCharacters(list.map(c => ({ id: c.id, name: c.name, level: c.level, class: c.class })));
       } catch (error) {
-        console.error('Error loading local characters:', error);
+        console.error('Error loading characters:', error);
+        if (!cancelled) setCharacters([]);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    }
-  }, []);
+    };
+    if (user) load();
+    return () => { cancelled = true; };
+  }, [user, showCreation]);
 
   const handleSelectCharacter = (characterId: string) => {
     dispatch({ type: 'SET_CHARACTER_ID', payload: characterId });
@@ -83,29 +62,9 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
 
   const handleDeleteCharacter = async (characterId: string) => {
     try {
-      // Delete from cloud if user is signed in
-      if (user) {
-        try {
-          await deleteUserCharacterFirestore(user.uid, characterId);
-        } catch {
-          await deleteUserCharacter(user.uid, characterId);
-        }
-        setCloudCharacters(prev => prev.filter(c => c.id !== characterId));
-      } else {
-        // Delete from local storage
-        const localIds = localStorage.getItem('localCharacterIds');
-        if (localIds) {
-          const ids = JSON.parse(localIds) as string[];
-          const newIds = ids.filter(id => id !== characterId);
-          localStorage.setItem('localCharacterIds', JSON.stringify(newIds));
-        }
-        localStorage.removeItem(`character_${characterId}`);
-        setLocalCharacters(prev => prev.filter(c => c.id !== characterId));
-      }
-
-      // If this was the active character, clear it
-      const activeId = localStorage.getItem('adventureQuestCharacter');
-      if (activeId === characterId) {
+      await apiRequest('DELETE', `/api/characters/${characterId}`);
+      setCharacters(prev => prev.filter(c => c.id !== characterId));
+      if (localStorage.getItem('adventureQuestCharacter') === characterId) {
         localStorage.removeItem('adventureQuestCharacter');
       }
     } catch (error) {
@@ -114,13 +73,11 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
     setDeleteCharacterId(null);
   };
 
-  const characters = user ? cloudCharacters : localCharacters;
-
   if (showCreation) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-4">
         <div className="w-full max-w-md">
-          <CharacterCreation />
+          <CharacterCreation onCancel={() => setShowCreation(false)} />
           <Button
             className="pixel-button pixel-border bg-secondary text-secondary-foreground w-full mt-4 py-2 text-xs"
             onClick={() => setShowCreation(false)}
@@ -149,14 +106,16 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
 
         {/* Storage Info */}
         <div className="mb-4 text-center">
-          <Badge variant={user ? 'default' : 'secondary'} className="text-xs">
-            {user ? 'Cloud Storage' : 'Local Storage'}
+          <Badge variant="default" className="text-xs">
+            Account Saves
           </Badge>
         </div>
 
         {/* Character List */}
         <ScrollArea className="h-96 mb-4">
-          {characters.length === 0 ? (
+          {loading ? (
+            <p className="text-center py-12 text-sm text-muted-foreground">Loading characters...</p>
+          ) : characters.length === 0 ? (
             <div className="text-center py-12">
               <p className="text-sm text-muted-foreground mb-2">No characters found</p>
               <p className="text-xs text-muted-foreground">Create your first character to begin!</p>
@@ -207,7 +166,7 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
               <AlertDialogTitle>Delete Character?</AlertDialogTitle>
               <AlertDialogDescription>
                 This action cannot be undone. This will permanently delete this character
-                {user ? ' from the cloud' : ' from local storage'}.
+                 from your account.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

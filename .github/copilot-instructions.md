@@ -6,9 +6,9 @@ Purpose: Enable AI coding agents to be productive immediately in this project (Q
 - Monorepo style (no workspace config) using TypeScript everywhere.
 - Three logical layers:
   1. `shared/` – Cross‑runtime domain types & logic (DB schema via Drizzle, leveling formulas).
-  2. `server/` – Express HTTP API (ESM) + in‑memory storage (`MemStorage`) + Vite middleware for dev client serving.
+  2. `server/` – Express HTTP API (ESM) + Neon storage (`PgStorage`, falls back to `MemStorage` without DATABASE_URL) + Vite middleware for dev client serving.
   3. `client/` – React (Vite) app using React Query for data access + lightweight pixel UI components + Radix primitives.
-- Data flow: Client -> REST endpoints under `/api/**` -> `storage` abstraction -> in‑memory maps (no persistent DB yet). Some logic (level derivation) lives in `shared/leveling.ts` and must stay isomorphic.
+- Data flow: Client -> REST endpoints under `/api/**` -> `storage` abstraction -> in‑memory maps (Neon Postgres). Some logic (level derivation) lives in `shared/leveling.ts` and must stay isomorphic.
 
 ## 🔑 Core Domain Concepts
 - Character: progression fields (level, experience, unspentPoints, stats, health/maxHealth), inventory (simple array), equipment (flat keyed object), location (`currentLocationId`).
