@@ -177,22 +177,32 @@ export function HudButton({
 
 function ActionFeed() {
   const { state } = useGame();
-  const [, tick] = useState(0);
-  useEffect(() => { const id = window.setInterval(() => tick(n => n + 1), 1000); return () => window.clearInterval(id); }, []);
-  const now = Date.now();
-  const recent = state.actionLog.filter(e => now - Number(e.id) < 14000).slice(0, 5).reverse();
-  if (recent.length === 0) return null;
+  const [open, setOpen] = useState(false);
+  const [seen, setSeen] = useState(0);
+  const log = state.actionLog;
   const colour: Record<string, string> = { combat: 'text-[#ff8a8a]', success: 'text-accent', error: 'text-[#ff8a8a]', info: 'text-white' };
+  useEffect(() => { if (open) setSeen(log.length); }, [open, log.length]);
+  const unread = Math.max(0, log.length - seen);
   return (
-    <div className="pointer-events-none space-y-1 max-w-[320px]" aria-live="polite" data-testid="action-feed">
-      {recent.map(e => {
-        const age = (now - Number(e.id)) / 14000;
-        return (
-          <div key={e.id} className={`text-[8px] leading-snug bg-black/60 px-2 py-1 ${colour[e.type] ?? 'text-white'}`} style={{ opacity: Math.max(0.25, 1 - age * age) }}>
-            {e.message}
-          </div>
-        );
-      })}
+    <div className="pointer-events-auto flex flex-col items-start gap-1" data-testid="action-feed">
+      {open && (
+        <div className="qf-hud w-[280px] max-h-[200px] overflow-y-auto p-2 space-y-1" aria-live="polite">
+          {log.length === 0 ? (
+            <div className="text-[8px] text-white/60">No recent actions</div>
+          ) : (
+            log.slice(0, 30).reverse().map(e => (
+              <div key={e.id} className={`text-[8px] leading-snug ${colour[e.type] ?? 'text-white'}`}>{e.message}</div>
+            ))
+          )}
+        </div>
+      )}
+      <button
+        type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="button-toggle-log"
+        className="qf-hud relative px-2 py-1 text-[8px] text-white hover:text-accent"
+      >
+        {open ? '▼ LOG' : '▲ LOG'}
+        {!open && unread > 0 && <span className="absolute -top-2 -right-2 bg-destructive text-white text-[7px] px-1">{Math.min(unread, 99)}</span>}
+      </button>
     </div>
   );
 }

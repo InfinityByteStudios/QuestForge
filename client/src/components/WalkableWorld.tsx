@@ -889,7 +889,7 @@ export function WalkableWorld() {
       />
 
       {combatActive && (
-        <div className="absolute inset-x-2 bottom-24 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:bottom-6 sm:w-96 z-20">
+        <div className="absolute left-1/2 -translate-x-1/2 top-24 sm:top-[104px] w-64 sm:w-72 z-20">
           <CombatPanel />
         </div>
       )}
