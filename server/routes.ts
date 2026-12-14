@@ -242,11 +242,11 @@ export function registerApiRoutes(app: Express): void {
       if (enemy.id !== 'training_dummy' && combat.active && combat.nextEnemyAttackAt && now >= combat.nextEnemyAttackAt && combat.enemyHealth > 0) {
         const characterLevelFactor = Math.floor(character.level * 0.2);
         const randComponent = Math.floor(Math.random() * Math.max(4, Math.ceil(enemy.attack * 0.5)));
-        const raw = (enemy.attack * 0.7) + randComponent + characterLevelFactor;
+        const raw = (enemy.attack * 0.5) + randComponent * 0.7 + characterLevelFactor;
         const defenseMitigation = Math.floor(character.defense * 0.5);
         const computed = Math.max(1, Math.floor(raw - defenseMitigation));
         // Schedule next attack between 3.5s - 6s for less drain
-        const nextIn = 3500 + Math.floor(Math.random() * 2500);
+        const nextIn = 5000 + Math.floor(Math.random() * 3000);
 
         // Only one concurrent poll wins this claim, so an attack is never applied twice.
         const claimed = await storage.claimEnemyAttack(combat.id, combat.nextEnemyAttackAt, {
@@ -467,8 +467,8 @@ export function registerApiRoutes(app: Express): void {
         // Where defenseFactor is a fraction of character defense to avoid full negation.
         const characterLevelFactor = Math.floor(character.level * 0.3); // modest scaling with player level
         const randComponent = Math.floor(Math.random() * Math.max(4, Math.ceil(enemy.attack * 0.6)));
-        const raw = (enemy.attack * 0.8) + randComponent + characterLevelFactor;
-        const defenseMitigation = Math.floor((character.defense + armorDefense) * 0.4); // include armor bonus
+        const raw = (enemy.attack * 0.55) + randComponent * 0.7 + characterLevelFactor;
+        const defenseMitigation = Math.floor((character.defense + armorDefense) * 0.5); // include armor bonus
         const computed = Math.max(1, Math.floor(raw - defenseMitigation));
         enemyDamage = computed;
         // Defend reduces damage by 70% (more effective than before)

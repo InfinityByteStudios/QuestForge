@@ -23,8 +23,8 @@ const PLAYER_HALF = 9;
 const ENEMY_HALF = 10;
 const PLAYER_SPEED = 130; // px / second
 const WANDER_SPEED = 36;
-const CHASE_SPEED = 78;
-const AGGRO_RADIUS = 130;
+const CHASE_SPEED = 60;
+const AGGRO_RADIUS = 100;
 const LEASH_RADIUS = 260;
 const CONTACT_RADIUS = 24;
 const TALK_RADIUS = 44;
@@ -906,7 +906,7 @@ export function WalkableWorld() {
       />
 
       {combatActive && (
-        <div className="absolute left-1/2 -translate-x-1/2 top-24 sm:top-[104px] w-64 sm:w-72 z-20">
+        <div className="absolute left-1/2 -translate-x-1/2 top-[150px] sm:top-[120px] w-64 sm:w-72 max-w-[calc(100%-1rem)] z-20">
           <CombatPanel />
         </div>
       )}
