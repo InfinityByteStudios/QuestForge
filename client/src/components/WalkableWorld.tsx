@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Character, CombatSession, Enemy, Location } from '@shared/schema';
+import type { Character, CharacterQuest, CombatSession, Enemy, Location, Quest } from '@shared/schema';
 import { levelFromExperience } from '@shared/leveling';
 import {
-  TILE, WORLD_W, WORLD_H, REGIONS, ZONE_SPAWN, ZONE_INFO,
-  collidesBox, zoneAtPx, zonesOverlapping, tileCenter, pickSpawnTiles, isZoneId,
+  TILE, WORLD_W, WORLD_H, REGIONS, ZONE_SPAWN, ZONE_INFO, BOSS_SPAWN,
+  collidesBox, zoneAt, zoneAtPx, zonesOverlapping, tileCenter, pickSpawnTiles, isZoneId, findPath,
   type ZoneId, type RegionId,
 } from '@shared/world';
+import { NPCS } from '@shared/npcs';
+import { CHESTS } from '@shared/chests';
 import { useGame } from '@/contexts/GameContext';
 import { apiRequest } from '@/lib/queryClient';
+import { checkAchievements } from '@/lib/achievements';
 import { CombatPanel } from '@/components/CombatPanel';
+import { runtime, resetRuntime } from '@/game/runtime';
 import {
-  VIEW_W, VIEW_H, MINI_SCALE, drawWorld, drawHero, drawEnemy, getMinimap, type Dir,
+  getTerrain, drawAnimated, drawAmbient, drawLighting, darknessAt, drawHero, drawEnemy, drawNpc,
+  drawWaypoint, drawDestination, outlinedText, type Dir, type QuestMark,
 } from '@/game/draw';
 
 const PLAYER_HALF = 9;
@@ -22,13 +27,17 @@ const CHASE_SPEED = 78;
 const AGGRO_RADIUS = 130;
 const LEASH_RADIUS = 260;
 const CONTACT_RADIUS = 24;
-const PER_TYPE_COUNT: Record<string, number> = { training_dummy: 3 };
+const TALK_RADIUS = 44;
+const CHEST_RADIUS = 40;
+const BOSS_ID = 'bone_king';
+const PER_TYPE_COUNT: Record<string, number> = { training_dummy: 3, rat: 4 };
 const DEFAULT_PER_TYPE = 6;
 
 interface Entity {
   uid: string;
   def: Enemy;
   region: RegionId;
+  boss: boolean;
   hx: number; hy: number; // home
   x: number; y: number;
   tx: number; ty: number; // wander target
@@ -39,7 +48,9 @@ interface Entity {
   chasing: boolean;
 }
 
-interface GameState {
+interface Floater { text: string; x: number; y: number; until: number; color: string }
+
+interface WorldState {
   charId: string | null;
   ready: boolean;
   px: number; py: number;
@@ -55,8 +66,17 @@ interface GameState {
   graceUntil: number;
   engaged: { uid: string; xpBefore: number } | null;
   starting: boolean;
-  banner: { text: string; until: number } | null;
+  banner: { text: string; sub?: string; until: number } | null;
   lastGateMsg: number;
+  path: Array<{ x: number; y: number }>;
+  pathStuck: number;
+  pendingTalk: string | null;
+  dest: { x: number; y: number } | null;
+  floaters: Floater[];
+  nextWaypointAt: number;
+  nextRuntimeSyncAt: number;
+  busy: boolean; // a chest / potion request is in flight
+  camX: number; camY: number;
 }
 
 const KEY_MAP: Record<string, string> = {
@@ -66,17 +86,24 @@ const KEY_MAP: Record<string, string> = {
   ArrowRight: 'right', KeyD: 'right',
 };
 
+const PANEL_KEYS: Record<string, 'inventory' | 'quests' | 'achievements' | 'map' | 'crafting' | 'help'> = {
+  KeyI: 'inventory', KeyJ: 'quests', KeyK: 'achievements', KeyM: 'map', KeyC: 'crafting', KeyH: 'help',
+};
+
 function seedFor(name: string): number {
   let h = 2166136261;
   for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 16777619);
   return h >>> 0;
 }
 
+const cleanError = (err: unknown, fallback: string) =>
+  err instanceof Error ? err.message.replace(/^\d+:\s*/, '').replace(/^\{"message":"(.*)"\}$/, '$1') : fallback;
+
 export function WalkableWorld() {
-  const { state, addToActionLog } = useGame();
+  const { state, dispatch, addToActionLog } = useGame();
   const queryClient = useQueryClient();
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [zoneId, setZoneId] = useState<ZoneId>('village');
 
   const characterKey = ['/api/characters', state.characterId] as const;
   const combatKey = ['/api/characters', state.characterId, 'combat'] as const;
@@ -93,20 +120,58 @@ export function WalkableWorld() {
     refetchInterval: 1500,
     refetchIntervalInBackground: true,
   });
+  const { data: allQuests = [] } = useQuery<Quest[]>({
+    queryKey: ['/api/quests'],
+    queryFn: async () => (await apiRequest('GET', '/api/quests')).json(),
+  });
+  const { data: characterQuests = [] } = useQuery<CharacterQuest[]>({
+    queryKey: ['/api/characters', state.characterId, 'quests'],
+    queryFn: async () => (await apiRequest('GET', `/api/characters/${state.characterId}/quests`)).json(),
+    enabled: !!state.characterId,
+    refetchInterval: 4000,
+  });
+  const { data: chestInfo } = useQuery<{ opened: string[]; total: number }>({
+    queryKey: ['/api/characters', state.characterId, 'chests'],
+    queryFn: async () => (await apiRequest('GET', `/api/characters/${state.characterId}/chests`)).json(),
+    enabled: !!state.characterId,
+  });
 
   const combatSession = combat && 'enemyId' in combat ? combat : null;
   const combatActive = !!combatSession && combatSession.active !== false;
 
-  const game = useRef<GameState>({
+  const game = useRef<WorldState>({
     charId: null, ready: false, px: 0, py: 0, dir: 'down', moving: false,
     zone: 'village', confirmedZone: null, inFlight: false, nextSyncAt: 0,
     entities: [], spawnKey: '', keys: new Set(), graceUntil: 0, engaged: null,
-    starting: false, banner: null, lastGateMsg: 0,
+    starting: false, banner: null, lastGateMsg: 0, path: [], pathStuck: 0, pendingTalk: null,
+    dest: null, floaters: [], nextWaypointAt: 0, nextRuntimeSyncAt: 0, busy: false, camX: 0, camY: 0,
   });
 
+  const uiOpen = !!state.panel || !!state.dialogNpcId || state.tutorial === 'offer';
+
   // Latest values for the animation loop, which is set up once
-  const latest = useRef({ character, combatActive, locations, addToActionLog, queryClient, characterKey, combatKey });
-  latest.current = { character, combatActive, locations, addToActionLog, queryClient, characterKey, combatKey };
+  const latest = useRef({
+    character, combatActive, locations, addToActionLog, queryClient, characterKey, combatKey, dispatch,
+    zoom: state.zoom, dayNight: state.dayNight, uiOpen, panel: state.panel, dialogNpcId: state.dialogNpcId,
+    allQuests, characterQuests,
+  });
+  latest.current = {
+    character, combatActive, locations, addToActionLog, queryClient, characterKey, combatKey, dispatch,
+    zoom: state.zoom, dayNight: state.dayNight, uiOpen, panel: state.panel, dialogNpcId: state.dialogNpcId,
+    allQuests, characterQuests,
+  };
+
+  // Fresh runtime whenever the active character changes
+  useEffect(() => {
+    resetRuntime();
+    runtime.ready = !!game.current.ready;
+    return () => resetRuntime();
+  }, [state.characterId]);
+
+  // Keep the shared runtime's chest list in sync with the server
+  useEffect(() => {
+    if (chestInfo) runtime.openedChests = new Set(chestInfo.opened);
+  }, [chestInfo]);
 
   const minLevelOf = (zone: ZoneId, locs: Location[]) =>
     locs.find(l => l.id === zone)?.levelRecommendation ?? ZONE_INFO[zone].minLevel;
@@ -117,8 +182,17 @@ export function WalkableWorld() {
     const g = game.current;
     const c = tileCenter(ZONE_SPAWN[zone].x, ZONE_SPAWN[zone].y);
     g.px = c.x; g.py = c.y; g.zone = zone;
+    g.path = []; g.dest = null; g.pendingTalk = null;
     g.graceUntil = performance.now() + 2500;
-    setZoneId(zone);
+    runtime.zone = zone;
+  };
+
+  const celebrate = (titles: string[]) => {
+    const { addToActionLog: log } = latest.current;
+    for (const t of titles) {
+      log(`Achievement unlocked: ${t}!`, 'success');
+      game.current.banner = { text: 'ACHIEVEMENT', sub: t, until: performance.now() + 3200 };
+    }
   };
 
   /** Tells the server which zone we are in. One request at a time so replies can't arrive out of order. */
@@ -134,9 +208,10 @@ export function WalkableWorld() {
       const updated = (await res.json()) as Character;
       g.confirmedZone = target;
       qc.setQueryData(['/api/characters', id], updated);
+      checkAchievements(id, 'zone_enter', { zoneId: target }).then(titles => { if (titles.length) celebrate(titles); }).catch(() => {});
     } catch (err) {
       g.nextSyncAt = performance.now() + 3000;
-      log(err instanceof Error ? err.message.replace(/^\d+:\s*/, '').replace(/^\{"message":"(.*)"\}$/, '$1') : 'Could not travel', 'error');
+      log(cleanError(err, 'Could not travel'), 'error');
       if (g.charId === id) placePlayer(g.confirmedZone ?? 'village');
     } finally {
       g.inFlight = false;
@@ -158,6 +233,7 @@ export function WalkableWorld() {
     if (g.charId !== char.id || !g.ready) {
       g.charId = char.id;
       g.ready = true;
+      runtime.ready = true;
       g.engaged = null;
       g.starting = false;
       g.confirmedZone = target === serverLocation ? target : null; // null => tell the server
@@ -179,7 +255,7 @@ export function WalkableWorld() {
     g.spawnKey = key;
     const entities: Entity[] = [];
     for (const region of Object.keys(REGIONS) as RegionId[]) {
-      const defs = enemyDefs.filter(e => e.locationId === region);
+      const defs = enemyDefs.filter(e => e.locationId === region && e.id !== BOSS_ID);
       if (defs.length === 0) continue;
       // Round-robin the enemy types so they are mixed across the region
       const countOf = (d: Enemy) => PER_TYPE_COUNT[d.id] ?? DEFAULT_PER_TYPE;
@@ -193,9 +269,17 @@ export function WalkableWorld() {
         const c = tileCenter(t.x, t.y);
         const def = list[i];
         entities.push({
-          uid: `${def.id}-${region}-${i}`, def, region, hx: c.x, hy: c.y, x: c.x, y: c.y,
+          uid: `${def.id}-${region}-${i}`, def, region, boss: false, hx: c.x, hy: c.y, x: c.x, y: c.y,
           tx: c.x, ty: c.y, wait: 1 + (i % 4), alive: true, respawnAt: 0, moving: false, chasing: false,
         });
+      });
+    }
+    const bossDef = enemyDefs.find(e => e.id === BOSS_ID);
+    if (bossDef) {
+      const c = tileCenter(BOSS_SPAWN.x, BOSS_SPAWN.y);
+      entities.push({
+        uid: `${BOSS_ID}-ruins`, def: bossDef, region: 'ruins', boss: true, hx: c.x, hy: c.y, x: c.x, y: c.y,
+        tx: c.x, ty: c.y, wait: 3, alive: true, respawnAt: 0, moving: false, chasing: false,
       });
     }
     g.entities = entities;
@@ -215,6 +299,7 @@ export function WalkableWorld() {
   const prevActive = useRef(false);
   useEffect(() => {
     const g = game.current;
+    if (!prevActive.current && combatActive) runtime.stats.fights++;
     if (prevActive.current && !combatActive) {
       const eng = g.engaged;
       g.engaged = null;
@@ -225,7 +310,9 @@ export function WalkableWorld() {
         if (char.experience > eng.xpBefore) {
           ent.alive = false;
           ent.chasing = false;
-          ent.respawnAt = now + (ent.def.id === 'training_dummy' ? 8000 : 25000);
+          ent.respawnAt = now + (ent.boss ? 120000 : ent.def.id === 'training_dummy' ? 8000 : 25000);
+          g.floaters.push({ text: `+${char.experience - eng.xpBefore} XP`, x: g.px, y: g.py - 26, until: now + 1600, color: '#ffd700' });
+          queryClient.invalidateQueries({ queryKey: ['/api/characters', state.characterId, 'quests'] });
         } else {
           g.graceUntil = now + 4000;
           // Step away from the enemy we just ran from
@@ -244,24 +331,112 @@ export function WalkableWorld() {
     prevActive.current = combatActive;
   }, [combatActive, queryClient, state.characterId]);
 
-  // Input + game loop
+  // Actions the HUD and hotkeys can trigger ------------------------------------
+
+  const quaffPotion = useCallback(async () => {
+    const g = game.current;
+    const { character: char, queryClient: qc, addToActionLog: log } = latest.current;
+    if (!char || g.busy) return;
+    if (char.health >= char.maxHealth) { log('You are already at full health.', 'info'); return; }
+    const pick = ['health_potion', 'elixir', 'herb'].find(id => char.inventory?.some(i => i.id === id && i.quantity > 0));
+    if (!pick) { log('You have no potions or herbs. Visit a shop or brew some (C).', 'error'); return; }
+    g.busy = true;
+    try {
+      const res = await apiRequest('POST', `/api/characters/${char.id}/use-item`, { itemId: pick });
+      const out = await res.json();
+      qc.setQueryData(['/api/characters', char.id], out.character);
+      log(out.message, 'success');
+      g.floaters.push({ text: `+${out.character.health - char.health} HP`, x: g.px, y: g.py - 26, until: performance.now() + 1500, color: '#5be07a' });
+    } catch (err) {
+      log(cleanError(err, 'Could not use item'), 'error');
+    } finally {
+      g.busy = false;
+    }
+  }, []);
+
+  const openChest = useCallback(async (chestId: string) => {
+    const g = game.current;
+    const { character: char, queryClient: qc, addToActionLog: log } = latest.current;
+    if (!char || g.busy || runtime.openedChests.has(chestId)) return;
+    g.busy = true;
+    try {
+      const res = await apiRequest('POST', `/api/characters/${char.id}/chests/${chestId}/open`, {});
+      const out = await res.json();
+      runtime.openedChests.add(chestId);
+      qc.setQueryData(['/api/characters', char.id], out.character);
+      qc.invalidateQueries({ queryKey: ['/api/characters', char.id, 'chests'] });
+      const loot = [`${out.gold} gold`, ...(out.items as string[])].join(', ');
+      log(`You found a hidden chest: ${loot}!`, 'success');
+      g.banner = { text: 'TREASURE!', sub: loot, until: performance.now() + 2800 };
+      g.floaters.push({ text: `+${out.gold} G`, x: g.px, y: g.py - 26, until: performance.now() + 1600, color: '#ffd700' });
+      checkAchievements(char.id, 'chest_open', { chestsOpened: out.openedCount, chestsTotal: out.total })
+        .then(titles => { if (titles.length) celebrate(titles); }).catch(() => {});
+    } catch (err) {
+      const msg = cleanError(err, 'Could not open the chest');
+      if (/already opened/i.test(msg)) runtime.openedChests.add(chestId);
+      log(msg, 'error');
+    } finally {
+      g.busy = false;
+    }
+  }, []);
+
+  // Input + game loop ----------------------------------------------------------
   useEffect(() => {
     const g = game.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const wrap = wrapRef.current;
+    if (!canvas || !wrap) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.imageSmoothingEnabled = false;
-    const mini = getMinimap();
+    const terrain = getTerrain();
+    let dpr = window.devicePixelRatio || 1;
+    let vw = 640, vh = 448, scale = 1;
+
+    const resize = () => {
+      const r = wrap.getBoundingClientRect();
+      dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(r.width * dpr));
+      canvas.height = Math.max(1, Math.floor(r.height * dpr));
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(wrap);
 
     const typing = (t: EventTarget | null) => {
       const el = t as HTMLElement | null;
       return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
     };
+
+    const interact = () => {
+      const { dialogNpcId, uiOpen: blocked } = latest.current;
+      if (blocked || dialogNpcId) return;
+      if (runtime.nearNpc) {
+        runtime.stats.talked++;
+        g.path = []; g.dest = null;
+        latest.current.dispatch({ type: 'SET_DIALOG', payload: runtime.nearNpc });
+      } else if (runtime.nearChest) {
+        openChest(runtime.nearChest);
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const { dispatch: d, panel, dialogNpcId, zoom } = latest.current;
+      if (e.code === 'Escape') {
+        if (panel || dialogNpcId) d({ type: 'SET_PANEL', payload: null }), d({ type: 'SET_DIALOG', payload: null });
+        else d({ type: 'SET_PANEL', payload: 'menu' });
+        return;
+      }
       const dir = KEY_MAP[e.code];
-      if (dir) { g.keys.add(dir); e.preventDefault(); }
+      if (dir) { g.keys.add(dir); e.preventDefault(); return; }
+      if (dialogNpcId) return; // the dialogue box owns the keyboard
+      const panelKey = PANEL_KEYS[e.code];
+      if (panelKey) { d({ type: 'TOGGLE_PANEL', payload: panelKey }); e.preventDefault(); return; }
+      if (e.code === 'Equal' || e.code === 'NumpadAdd') { d({ type: 'SET_ZOOM', payload: zoom + 1 }); return; }
+      if (e.code === 'Minus' || e.code === 'NumpadSubtract') { d({ type: 'SET_ZOOM', payload: zoom - 1 }); return; }
+      if (panel) return;
+      if (e.code === 'KeyE') { interact(); e.preventDefault(); }
+      else if (e.code === 'KeyQ') quaffPotion();
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const dir = KEY_MAP[e.code];
@@ -272,6 +447,57 @@ export function WalkableWorld() {
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
 
+    let lastWheel = 0;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const now = performance.now();
+      if (now - lastWheel < 140) return;
+      lastWheel = now;
+      const { dispatch: d, zoom } = latest.current;
+      d({ type: 'SET_ZOOM', payload: zoom + (e.deltaY < 0 ? 1 : -1) });
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    const levelNow = () => {
+      const c = latest.current.character;
+      return c ? levelFromExperience(c.experience) : 1;
+    };
+    const canWalkTo = (x: number, y: number) => {
+      const z = zoneAt(x, y);
+      return !!z && levelNow() >= minLevelOf(z, latest.current.locations);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 || latest.current.uiOpen || !g.ready) return;
+      const { character: char, combatActive: inCombat } = latest.current;
+      if (!char || inCombat || char.health <= 0) return;
+      const r = canvas.getBoundingClientRect();
+      const wx = g.camX + ((e.clientX - r.left) / r.width) * vw;
+      const wy = g.camY + ((e.clientY - r.top) / r.height) * vh;
+      const tx = Math.floor(wx / TILE), ty = Math.floor(wy / TILE);
+      if (tx < 0 || ty < 0 || tx >= WORLD_W || ty >= WORLD_H) return;
+      // Clicking a person walks up to them and starts the conversation
+      const npc = NPCS.find(n => Math.hypot(tileCenter(n.x, n.y).x - wx, tileCenter(n.x, n.y).y - wy) < 22);
+      const goalX = npc ? npc.x : tx, goalY = npc ? npc.y : ty;
+      const sx = Math.floor(g.px / TILE), sy = Math.floor(g.py / TILE);
+      if (npc && Math.hypot(g.px - tileCenter(npc.x, npc.y).x, g.py - tileCenter(npc.x, npc.y).y) < TALK_RADIUS) {
+        runtime.nearNpc = npc.id; interact(); return;
+      }
+      const path = findPath(sx, sy, goalX, goalY, canWalkTo);
+      if (!path || path.length === 0) {
+        if (!path) latest.current.addToActionLog('There is no way to walk there.', 'info');
+        return;
+      }
+      g.path = path;
+      g.pathStuck = 0;
+      g.pendingTalk = npc ? npc.id : null;
+      const last = path[path.length - 1];
+      const c = tileCenter(last.x, last.y);
+      g.dest = { x: c.x, y: c.y };
+      runtime.stats.clicksToTravel++;
+    };
+    canvas.addEventListener('pointerdown', onPointerDown);
+
     const gateMessage = (zone: ZoneId, level: number, now: number) => {
       if (now - g.lastGateMsg < 2500) return;
       g.lastGateMsg = now;
@@ -279,7 +505,7 @@ export function WalkableWorld() {
       const need = minLevelOf(zone, locs);
       const text = `${zoneName(zone, locs)} needs level ${need} (you are level ${level})`;
       log(text, 'error');
-      g.banner = { text, until: now + 2200 };
+      g.banner = { text: 'LOCKED', sub: text, until: now + 2400 };
     };
 
     const tryMovePlayer = (dx: number, dy: number, level: number, now: number): boolean => {
@@ -306,6 +532,7 @@ export function WalkableWorld() {
       const { character: char, queryClient: qc, addToActionLog: log, combatKey: ck } = latest.current;
       if (!char) return;
       g.starting = true;
+      g.path = []; g.dest = null; g.pendingTalk = null;
       g.engaged = { uid: ent.uid, xpBefore: char.experience };
       (async () => {
         try {
@@ -325,28 +552,88 @@ export function WalkableWorld() {
       })();
     };
 
+    const markFor = (npcQuests: string[]): QuestMark => {
+      const { allQuests: quests, characterQuests: cqs } = latest.current;
+      let available = false;
+      for (const qid of npcQuests) {
+        if (!quests.some(q => q.id === qid)) continue;
+        const cq = cqs.find(c => c.questId === qid);
+        if (cq && cq.active && !cq.completed) return 'active';
+        if (!cq) available = true;
+      }
+      return available ? 'available' : 'none';
+    };
+
+    const updateWaypoint = (now: number) => {
+      if (now < g.nextWaypointAt) return;
+      g.nextWaypointAt = now + 500;
+      const { allQuests: quests, characterQuests: cqs } = latest.current;
+      const active = cqs.filter(c => c.active && !c.completed);
+      for (const cq of active) {
+        const quest = quests.find(q => q.id === cq.questId);
+        if (!quest || quest.type !== 'kill') continue;
+        let best: Entity | null = null, bd = Infinity;
+        for (const e of g.entities) {
+          if (!e.alive || e.def.id !== quest.target) continue;
+          const d = Math.hypot(e.x - g.px, e.y - g.py);
+          if (d < bd) { bd = d; best = e; }
+        }
+        if (best) { runtime.waypoint = { x: best.x, y: best.y, label: quest.title }; return; }
+      }
+      runtime.waypoint = null;
+    };
+
     let raf = 0;
     let last = performance.now();
 
     const update = (dt: number, now: number) => {
-      const { character: char, combatActive: inCombat } = latest.current;
+      const { character: char, combatActive: inCombat, uiOpen: blocked } = latest.current;
       if (!char || !g.ready || g.charId !== char.id) return;
       const level = levelFromExperience(char.experience);
-      const paused = inCombat || g.starting || char.health <= 0;
+      const paused = inCombat || g.starting || char.health <= 0 || blocked;
 
-      // Player movement
+      // Player movement: keys first, then a click-to-travel route
       let ix = 0, iy = 0;
       if (g.keys.has('left')) ix -= 1;
       if (g.keys.has('right')) ix += 1;
       if (g.keys.has('up')) iy -= 1;
       if (g.keys.has('down')) iy += 1;
+      const manual = ix !== 0 || iy !== 0;
+      if (manual || paused) { g.path = []; g.dest = null; g.pendingTalk = manual ? null : g.pendingTalk; }
       g.moving = false;
+      let routeActive = false;
+      if (!paused && !manual && g.path.length > 0) {
+        const wp = g.path[0];
+        const c = tileCenter(wp.x, wp.y);
+        const dx = c.x - g.px, dy = c.y - g.py;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 3) {
+          g.path.shift();
+          g.pathStuck = 0;
+          if (g.path.length === 0) {
+            g.dest = null;
+            if (g.pendingTalk) {
+              const npc = NPCS.find(n => n.id === g.pendingTalk);
+              g.pendingTalk = null;
+              if (npc) { runtime.stats.talked++; latest.current.dispatch({ type: 'SET_DIALOG', payload: npc.id }); }
+            }
+          }
+        } else {
+          ix = dx / dist; iy = dy / dist;
+          routeActive = true;
+        }
+      }
       if (!paused && (ix || iy)) {
         const len = Math.hypot(ix, iy);
         const sx = (ix / len) * PLAYER_SPEED * dt, sy = (iy / len) * PLAYER_SPEED * dt;
         const movedX = sx !== 0 && tryMovePlayer(sx, 0, level, now);
         const movedY = sy !== 0 && tryMovePlayer(0, sy, level, now);
         g.moving = movedX || movedY;
+        if (g.moving) runtime.stats.steps += dt * PLAYER_SPEED;
+        if (routeActive && !g.moving) {
+          g.pathStuck++;
+          if (g.pathStuck > 12) { g.path = []; g.dest = null; g.pendingTalk = null; }
+        }
         if (Math.abs(ix) >= Math.abs(iy) && ix) g.dir = ix < 0 ? 'left' : 'right';
         else if (iy) g.dir = iy < 0 ? 'up' : 'down';
       }
@@ -356,11 +643,32 @@ export function WalkableWorld() {
       if (z && z !== g.zone) {
         const { locations: locs, addToActionLog: log } = latest.current;
         g.zone = z;
-        g.banner = { text: zoneName(z, locs), until: now + 2000 };
+        runtime.zone = z;
+        g.banner = { text: zoneName(z, locs), sub: `Level ${minLevelOf(z, locs)}+`, until: now + 2400 };
         log(`You entered ${zoneName(z, locs)}.`, 'info');
-        setZoneId(z);
       }
       flushZoneSync();
+
+      // Who can I talk to / what can I open?
+      runtime.px = g.px; runtime.py = g.py; runtime.moving = g.moving;
+      let nearNpc: string | null = null, nd = TALK_RADIUS;
+      for (const n of NPCS) {
+        const c = tileCenter(n.x, n.y);
+        const d = Math.hypot(c.x - g.px, c.y - g.py);
+        if (d < nd) { nd = d; nearNpc = n.id; }
+      }
+      runtime.nearNpc = paused && !blocked ? null : nearNpc;
+      let nearChest: string | null = null, cd = CHEST_RADIUS;
+      for (const ch of CHESTS) {
+        if (runtime.openedChests.has(ch.id)) continue;
+        const c = tileCenter(ch.x, ch.y);
+        const d = Math.hypot(c.x - g.px, c.y - g.py);
+        if (d < cd) { cd = d; nearChest = ch.id; }
+      }
+      runtime.nearChest = nearNpc ? null : nearChest;
+
+      if (runtime.request.interact) { runtime.request.interact = false; interact(); }
+      if (runtime.request.potion) { runtime.request.potion = false; quaffPotion(); }
 
       // Enemies
       for (const e of g.entities) {
@@ -374,20 +682,24 @@ export function WalkableWorld() {
         const dToPlayer = Math.hypot(g.px - e.x, g.py - e.y);
         const playerInRegion = g.zone === e.region; // shop plazas are safe ground
         const canAggro = !isDummy && !paused && playerInRegion && now >= g.graceUntil;
+        const aggro = e.boss ? 150 : AGGRO_RADIUS;
+        const leash = e.boss ? 380 : LEASH_RADIUS;
+        const chaseSpeed = e.boss ? 64 : CHASE_SPEED;
+        const contact = e.boss ? 34 : CONTACT_RADIUS;
 
         e.moving = false;
-        if (canAggro && dToPlayer < AGGRO_RADIUS && Math.hypot(e.x - e.hx, e.y - e.hy) < LEASH_RADIUS) {
+        if (canAggro && dToPlayer < aggro && Math.hypot(e.x - e.hx, e.y - e.hy) < leash) {
           e.chasing = true;
           const dx = (g.px - e.x) / dToPlayer, dy = (g.py - e.y) / dToPlayer;
-          const mx = tryMoveEntity(e, dx * CHASE_SPEED * dt, 0);
-          const my = tryMoveEntity(e, 0, dy * CHASE_SPEED * dt);
+          const mx = tryMoveEntity(e, dx * chaseSpeed * dt, 0);
+          const my = tryMoveEntity(e, 0, dy * chaseSpeed * dt);
           e.moving = mx || my;
         } else if (!isDummy) {
           e.chasing = false;
           e.wait -= dt;
           if (e.wait <= 0) {
             const ang = Math.random() * Math.PI * 2;
-            const dist = 20 + Math.random() * 70;
+            const dist = (e.boss ? 10 : 20) + Math.random() * (e.boss ? 40 : 70);
             e.tx = e.hx + Math.cos(ang) * dist;
             e.ty = e.hy + Math.sin(ang) * dist;
             e.wait = 1.5 + Math.random() * 3;
@@ -403,82 +715,124 @@ export function WalkableWorld() {
         }
 
         // Contact starts a fight (dummies too: walk into them to practise)
-        if (!paused && playerInRegion && now >= g.graceUntil && dToPlayer < CONTACT_RADIUS) {
+        if (!paused && playerInRegion && now >= g.graceUntil && dToPlayer < contact) {
           startFight(e);
           break;
         }
       }
+
+      // Share enemy positions with the minimap / full map a few times a second
+      if (now >= g.nextRuntimeSyncAt) {
+        g.nextRuntimeSyncAt = now + 120;
+        runtime.enemies = g.entities.filter(e => e.alive).map(e => ({ uid: e.uid, id: e.def.id, name: e.def.name, x: e.x, y: e.y, boss: e.boss }));
+      }
+      updateWaypoint(now);
     };
 
     const render = (now: number) => {
-      const { character: char } = latest.current;
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      const { character: char, zoom, dayNight } = latest.current;
+      scale = Math.max(1, Math.round(zoom * dpr));
+      vw = canvas.width / scale;
+      vh = canvas.height / scale;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = '#05070d';
+      ctx.fillRect(0, 0, vw, vh);
       if (!char || !g.ready) return;
 
-      const camX = Math.max(0, Math.min(WORLD_W * TILE - VIEW_W, g.px - VIEW_W / 2));
-      const camY = Math.max(0, Math.min(WORLD_H * TILE - VIEW_H, g.py - VIEW_H / 2));
-      drawWorld(ctx, camX, camY, now);
+      const worldW = WORLD_W * TILE, worldH = WORLD_H * TILE;
+      const camX = Math.round(vw >= worldW ? (worldW - vw) / 2 : Math.max(0, Math.min(worldW - vw, g.px - vw / 2)));
+      const camY = Math.round(vh >= worldH ? (worldH - vh) / 2 : Math.max(0, Math.min(worldH - vh, g.py - vh / 2)));
+      g.camX = camX; g.camY = camY;
+      runtime.cam = { x: camX, y: camY, w: vw, h: vh };
+
+      // Terrain slice (clipped when the whole world is smaller than the screen)
+      const srcX = Math.max(0, camX), srcY = Math.max(0, camY);
+      const srcW = Math.min(worldW, camX + vw) - srcX, srcH = Math.min(worldH, camY + vh) - srcY;
+      if (srcW > 0 && srcH > 0) ctx.drawImage(terrain, srcX, srcY, srcW, srcH, srcX - camX, srcY - camY, srcW, srcH);
+      drawAnimated(ctx, camX, camY, vw, vh, now, runtime.openedChests);
 
       type Drawable = { y: number; draw: () => void };
       const list: Drawable[] = [];
       for (const e of g.entities) {
         if (!e.alive) continue;
         const sx = e.x - camX, sy = e.y - camY;
-        if (sx < -40 || sx > VIEW_W + 40 || sy < -40 || sy > VIEW_H + 40) continue;
+        if (sx < -50 || sx > vw + 50 || sy < -50 || sy > vh + 50) continue;
         const near = Math.hypot(g.px - e.x, g.py - e.y) < 110;
-        list.push({ y: e.y, draw: () => drawEnemy(ctx, sx, sy, e.def.icon, e.def.name, e.moving, e.chasing, near, now) });
+        list.push({ y: e.y, draw: () => drawEnemy(ctx, sx, sy, e.def.icon, e.def.name, e.moving, e.chasing, near, now, e.boss) });
+      }
+      for (const n of NPCS) {
+        const c = tileCenter(n.x, n.y);
+        const sx = c.x - camX, sy = c.y - camY;
+        if (sx < -40 || sx > vw + 40 || sy < -60 || sy > vh + 40) continue;
+        const mark = markFor(n.quests);
+        list.push({ y: c.y, draw: () => drawNpc(ctx, sx, sy, n, now, mark, runtime.nearNpc === n.id) });
       }
       list.push({ y: g.py, draw: () => drawHero(ctx, g.px - camX, g.py - camY, g.dir, g.moving, now, char.class) });
       list.sort((a, b) => a.y - b.y).forEach(d => d.draw());
 
-      // HUD: name, level, health
-      ctx.font = '8px "Press Start 2P", monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillRect(8, 8, 172, 40);
-      ctx.fillStyle = '#ffd700';
-      ctx.fillText(`${char.name.toUpperCase().slice(0, 12)}  LV ${levelFromExperience(char.experience)}`, 14, 14);
-      ctx.fillStyle = '#2b2b2b';
-      ctx.fillRect(14, 28, 160, 12);
-      ctx.fillStyle = '#dc143c';
-      ctx.fillRect(14, 28, Math.round(160 * Math.max(0, Math.min(1, char.health / char.maxHealth))), 12);
-      ctx.fillStyle = '#fff';
-      ctx.fillText(`${Math.max(0, char.health)}/${char.maxHealth}`, 18, 31);
+      if (g.dest) drawDestination(ctx, g.dest.x - camX, g.dest.y - camY + 10, now);
+      if (runtime.waypoint) drawWaypoint(ctx, camX, camY, vw, vh, now, runtime.waypoint, g.px, g.py);
 
-      // Minimap
-      const mw = WORLD_W * MINI_SCALE, mh = WORLD_H * MINI_SCALE;
-      const mx = VIEW_W - mw - 10, my = 10;
-      ctx.fillStyle = '#000';
-      ctx.fillRect(mx - 2, my - 2, mw + 4, mh + 4);
-      ctx.drawImage(mini, mx, my);
-      for (const e of g.entities) {
-        if (!e.alive || e.def.id === 'training_dummy') continue;
-        ctx.fillStyle = '#ff3030';
-        ctx.fillRect(mx + Math.floor(e.x / TILE) * MINI_SCALE, my + Math.floor(e.y / TILE) * MINI_SCALE, 2, 2);
-      }
-      ctx.fillStyle = '#ffd700';
-      ctx.fillRect(mx + Math.floor(g.px / TILE) * MINI_SCALE - 1, my + Math.floor(g.py / TILE) * MINI_SCALE - 1, 4, 4);
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(
-        mx + (camX / TILE) * MINI_SCALE, my + (camY / TILE) * MINI_SCALE,
-        (VIEW_W / TILE) * MINI_SCALE, (VIEW_H / TILE) * MINI_SCALE,
-      );
-
-      // Zone banner
-      if (g.banner && now < g.banner.until) {
-        const a = Math.min(1, (g.banner.until - now) / 500);
-        ctx.globalAlpha = a;
-        ctx.font = '12px "Press Start 2P", monospace';
+      // Chest prompt
+      if (runtime.nearChest && !latest.current.uiOpen) {
+        const ch = CHESTS.find(c => c.id === runtime.nearChest)!;
+        ctx.font = '8px "Press Start 2P", monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const w = ctx.measureText(g.banner.text).width + 24;
-        ctx.fillStyle = 'rgba(0,0,0,0.7)';
-        ctx.fillRect(VIEW_W / 2 - w / 2, VIEW_H - 64, w, 28);
-        ctx.fillStyle = '#ffd700';
-        ctx.fillText(g.banner.text, VIEW_W / 2, VIEW_H - 50);
+        outlinedText(ctx, 'E  OPEN', (ch.x + 0.5) * TILE - camX, ch.y * TILE - camY - 8, '#ffd700');
+      }
+
+      const dark = latest.current.dayNight ? darknessAt(now) : 0;
+      drawAmbient(ctx, camX, camY, vw, vh, now, dark);
+      drawLighting(ctx, camX, camY, vw, vh, now, g.px, g.py, dayNight);
+
+      // Floating combat / loot text
+      ctx.font = '8px "Press Start 2P", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      g.floaters = g.floaters.filter(f => f.until > now);
+      for (const f of g.floaters) {
+        const t = 1 - (f.until - now) / 1600;
+        ctx.globalAlpha = Math.max(0, 1 - t * t);
+        outlinedText(ctx, f.text, f.x - camX, f.y - camY - t * 22, f.color);
+      }
+      ctx.globalAlpha = 1;
+
+      // Screen-space overlays (use CSS pixels so they stay the same size at every zoom)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const cw = canvas.width / dpr, ch2 = canvas.height / dpr;
+      const hpFrac = char.maxHealth > 0 ? char.health / char.maxHealth : 1;
+      if (hpFrac < 0.3 && char.health > 0) {
+        const a = 0.18 + Math.sin(now / 220) * 0.07;
+        const grad = ctx.createRadialGradient(cw / 2, ch2 / 2, Math.min(cw, ch2) * 0.35, cw / 2, ch2 / 2, Math.max(cw, ch2) * 0.7);
+        grad.addColorStop(0, 'rgba(160,0,0,0)');
+        grad.addColorStop(1, `rgba(180,0,0,${a * 2})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, cw, ch2);
+      }
+      if (g.banner && now < g.banner.until) {
+        const a = Math.min(1, (g.banner.until - now) / 500, (now - (g.banner.until - 2600)) / 250 + 0.4);
+        ctx.globalAlpha = Math.max(0, Math.min(1, a));
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '16px "Press Start 2P", monospace';
+        const w1 = ctx.measureText(g.banner.text).width;
+        ctx.font = '9px "Press Start 2P", monospace';
+        const w2 = g.banner.sub ? ctx.measureText(g.banner.sub).width : 0;
+        const bw = Math.min(cw - 24, Math.max(w1, w2) + 56), bh = g.banner.sub ? 58 : 40;
+        const bx = cw / 2 - bw / 2, by = 92;
+        ctx.fillStyle = 'rgba(10,6,3,0.82)';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#c99a5b';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(bx + 1.5, by + 1.5, bw - 3, bh - 3);
+        ctx.font = '16px "Press Start 2P", monospace';
+        outlinedText(ctx, g.banner.text, cw / 2, by + (g.banner.sub ? 22 : 20), '#ffd700');
+        if (g.banner.sub) {
+          ctx.font = '9px "Press Start 2P", monospace';
+          outlinedText(ctx, g.banner.sub, cw / 2, by + 43, '#ffffff');
+        }
         ctx.globalAlpha = 1;
       }
     };
@@ -494,22 +848,25 @@ export function WalkableWorld() {
 
     return () => {
       cancelAnimationFrame(raf);
+      ro.disconnect();
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       g.keys.clear();
     };
-  }, [flushZoneSync]);
+  }, [flushZoneSync, quaffPotion, openChest]);
 
   const hold = (dir: Dir, down: boolean) => {
     const keys = game.current.keys;
     if (down) keys.add(dir); else keys.delete(dir);
   };
-  const padButton = (dir: Dir, label: string, className: string) => (
+  const padButton = (dir: Dir, label: string) => (
     <button
       type="button"
       aria-label={`Move ${dir}`}
-      className={`pixel-button pixel-border bg-primary text-primary-foreground w-14 h-12 text-lg select-none ${className}`}
+      className="pixel-button pixel-border bg-primary/90 text-primary-foreground w-14 h-12 text-lg select-none"
       style={{ touchAction: 'none' }}
       onPointerDown={(e) => { e.preventDefault(); hold(dir, true); }}
       onPointerUp={() => hold(dir, false)}
@@ -521,58 +878,33 @@ export function WalkableWorld() {
     </button>
   );
 
-  const level = character ? levelFromExperience(character.experience) : 1;
-  const need = minLevelOf(zoneId, locations);
-
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="font-bold text-accent" data-testid="text-current-location">
-          📍 {zoneName(zoneId, locations)}
-          <span className="text-muted-foreground ml-2">Lv {need}+</span>
-        </div>
-        <div className="text-[10px] text-muted-foreground">
-          WASD / ARROWS to walk · touch an enemy to fight · shop plazas are safe
-        </div>
-      </div>
+    <div ref={wrapRef} className="absolute inset-0 bg-black overflow-hidden" data-testid="world-view">
+      <canvas
+        ref={canvasRef}
+        className="block w-full h-full"
+        style={{ imageRendering: 'pixelated', touchAction: 'none' }}
+        tabIndex={0}
+        aria-label="QuestForge world. Use WASD or the arrow keys to walk, or click to travel."
+      />
 
-      <div className="relative pixel-border bg-black overflow-hidden" data-testid="world-view">
-        <canvas
-          ref={canvasRef}
-          width={VIEW_W}
-          height={VIEW_H}
-          className="block w-full"
-          style={{ imageRendering: 'pixelated', aspectRatio: `${VIEW_W} / ${VIEW_H}` }}
-          tabIndex={0}
-          aria-label="QuestForge world map. Use WASD or the arrow keys to walk."
-        />
-        {combatActive && (
-          <div className="absolute inset-x-2 bottom-2 sm:inset-x-auto sm:right-2 sm:top-24 sm:bottom-auto sm:w-64 max-h-[90%] overflow-auto z-10">
-            <CombatPanel />
-          </div>
-        )}
-        {character && character.health <= 0 && (
-          <div className="absolute inset-0 bg-black/50 pointer-events-none" />
-        )}
-      </div>
+      {combatActive && (
+        <div className="absolute inset-x-2 bottom-24 sm:inset-x-auto sm:right-3 sm:top-[218px] sm:bottom-auto sm:w-72 max-h-[70%] overflow-auto z-20">
+          <CombatPanel />
+        </div>
+      )}
+      {character && character.health <= 0 && <div className="absolute inset-0 bg-black/50 pointer-events-none" />}
 
       {/* Touch controls */}
-      <div className="flex justify-center md:hidden">
-        <div className="grid grid-cols-3 gap-1">
-          <div />
-          {padButton('up', '↑', '')}
-          <div />
-          {padButton('left', '←', '')}
-          <div className="w-14 h-12" />
-          {padButton('right', '→', '')}
-          <div />
-          {padButton('down', '↓', '')}
-          <div />
+      {!uiOpen && (
+        <div className="absolute left-3 bottom-24 md:hidden z-10">
+          <div className="grid grid-cols-3 gap-1 opacity-85">
+            <div />{padButton('up', '↑')}<div />
+            {padButton('left', '←')}<div className="w-14 h-12" />{padButton('right', '→')}
+            <div />{padButton('down', '↓')}<div />
+          </div>
         </div>
-      </div>
-      <div className="text-[10px] text-muted-foreground text-center">
-        Your level: {level}. Dark Forest opens at level 5, the Ancient Ruins at level 15.
-      </div>
+      )}
     </div>
   );
 }

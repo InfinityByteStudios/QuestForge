@@ -6,10 +6,13 @@ import type { Character, CharacterQuest } from '@shared/schema';
  */
 export async function checkAchievements(
   characterId: string,
-  event: 'combat_victory' | 'level_up' | 'quest_complete' | 'gold_earned',
+  event: 'combat_victory' | 'level_up' | 'quest_complete' | 'gold_earned' | 'zone_enter' | 'craft' | 'shop' | 'chest_open',
   context: {
     character?: Character;
     enemyId?: string;
+    zoneId?: string;
+    chestsOpened?: number;
+    chestsTotal?: number;
     newLevel?: number;
     questsCompleted?: number;
     currentGold?: number;
@@ -28,6 +31,35 @@ export async function checkAchievements(
         // We'd need to track goblin kills separately, for now just attempt unlock
         const goblinSlayerUnlocked = await tryUnlockAchievement(characterId, 'goblin_slayer');
         if (goblinSlayerUnlocked) unlockedAchievements.push('Goblin Slayer');
+      }
+    }
+
+    if (event === 'combat_victory' && context.enemyId === 'bone_king') {
+      if (await tryUnlockAchievement(characterId, 'boss_slayer')) unlockedAchievements.push('Kingslayer');
+    }
+
+    if (event === 'zone_enter') {
+      const z = context.zoneId ?? '';
+      if (z === 'forest' || z === 'dark_forest_shop' || z === 'ruins' || z === 'ruins_shop') {
+        if (await tryUnlockAchievement(characterId, 'forest_pioneer')) unlockedAchievements.push('Forest Pioneer');
+      }
+      if (z === 'ruins' || z === 'ruins_shop') {
+        if (await tryUnlockAchievement(characterId, 'explorer')) unlockedAchievements.push('Explorer');
+      }
+    }
+
+    if (event === 'craft') {
+      if (await tryUnlockAchievement(characterId, 'crafter')) unlockedAchievements.push('Apprentice Brewer');
+    }
+
+    if (event === 'shop') {
+      if (await tryUnlockAchievement(characterId, 'shopper')) unlockedAchievements.push('Window Shopper');
+    }
+
+    if (event === 'chest_open') {
+      if (await tryUnlockAchievement(characterId, 'treasure_hunter')) unlockedAchievements.push('Treasure Hunter');
+      if (context.chestsOpened !== undefined && context.chestsOpened >= (context.chestsTotal ?? Infinity)) {
+        if (await tryUnlockAchievement(characterId, 'chest_collector')) unlockedAchievements.push('Chest Collector');
       }
     }
 

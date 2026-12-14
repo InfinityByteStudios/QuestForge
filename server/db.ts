@@ -77,6 +77,12 @@ const SCHEMA_STATEMENTS = [
     unlocked_at bigint NOT NULL,
     UNIQUE (character_id, achievement_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS character_chests (
+    character_id text NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    chest_id text NOT NULL,
+    opened_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (character_id, chest_id)
+  )`,
 ];
 
 let schemaReady: Promise<void> | null = null;

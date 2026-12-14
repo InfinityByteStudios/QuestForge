@@ -120,4 +120,53 @@ describe('API routes (shared by Express and the Netlify function)', () => {
     await request(app).delete(`/api/characters/${c.id}`).set(asUser('user-del')).expect(200);
     await request(app).get(`/api/characters/${c.id}`).set(asUser('user-del')).expect(404);
   });
+
+  it('lists the new enemies, including the Bone King boss', async () => {
+    const res = await request(app).get('/api/enemies').expect(200);
+    const ids = res.body.map((e: { id: string }) => e.id);
+    expect(ids).toEqual(expect.arrayContaining(['rat', 'spider', 'wraith', 'bone_king']));
+    const quests = await request(app).get('/api/quests').expect(200);
+    const targets = new Set(quests.body.map((q: { target: string }) => q.target));
+    for (const id of ['rat', 'spider', 'wraith', 'bone_king']) expect(targets.has(id)).toBe(true);
+  });
+
+  it('crafts a potion from herbs and refuses without ingredients', async () => {
+    const c = await createCharacter('user-craft');
+    await request(app).post(`/api/characters/${c.id}/craft`).set(asUser('user-craft')).send({ recipeId: 'brew_potion' }).expect(400);
+    await request(app).post(`/api/characters/${c.id}/craft`).set(asUser('user-craft')).send({ recipeId: 'nope' }).expect(404);
+    await request(app).post(`/api/characters/${c.id}/chests/training_corner/open`).set(asUser('user-craft')).send({}).expect(400); // wrong place
+    await request(app).post(`/api/characters/${c.id}/move`).set(asUser('user-craft')).send({ locationId: 'training_grounds' }).expect(200);
+    const chest = await request(app).post(`/api/characters/${c.id}/chests/training_corner/open`).set(asUser('user-craft')).send({}).expect(200);
+    expect(chest.body.items).toEqual(['2 x Healing Herb']);
+    // 2 herbs from the chest is not enough, buy one in the village shop
+    await request(app).post(`/api/characters/${c.id}/move`).set(asUser('user-craft')).send({ locationId: 'village_shop' }).expect(200);
+    await request(app).patch(`/api/characters/${c.id}`).set(asUser('user-craft')).send({ gold: 100 }).expect(200);
+    await request(app).post(`/api/characters/${c.id}/shop/buy`).set(asUser('user-craft')).send({ itemId: 'herb' }).expect(200);
+    const crafted = await request(app).post(`/api/characters/${c.id}/craft`).set(asUser('user-craft')).send({ recipeId: 'brew_potion' }).expect(200);
+    expect(crafted.body.crafted).toBe('Health Potion');
+    const herbs = crafted.body.character.inventory.find((i: { id: string }) => i.id === 'herb');
+    expect(herbs).toBeUndefined();
+  });
+
+  it('lets a chest be opened only once per character', async () => {
+    const c = await createCharacter('user-chest');
+    await request(app).post(`/api/characters/${c.id}/move`).set(asUser('user-chest')).send({ locationId: 'training_grounds' }).expect(200);
+    const first = await request(app).post(`/api/characters/${c.id}/chests/training_corner/open`).set(asUser('user-chest')).send({}).expect(200);
+    expect(first.body.gold).toBe(25);
+    await request(app).post(`/api/characters/${c.id}/chests/training_corner/open`).set(asUser('user-chest')).send({}).expect(409);
+    const list = await request(app).get(`/api/characters/${c.id}/chests`).set(asUser('user-chest')).expect(200);
+    expect(list.body.opened).toEqual(['training_corner']);
+    await request(app).post(`/api/characters/${c.id}/chests/not_a_chest/open`).set(asUser('user-chest')).send({}).expect(404);
+  });
+
+  it('sells items at a shop for half value, but only at a shop', async () => {
+    const c = await createCharacter('user-sell');
+    await request(app).post(`/api/characters/${c.id}/shop/sell`).set(asUser('user-sell')).send({ itemId: 'health_potion' }).expect(400); // not in a shop
+    await request(app).post(`/api/characters/${c.id}/move`).set(asUser('user-sell')).send({ locationId: 'village_shop' }).expect(200);
+    const res = await request(app).post(`/api/characters/${c.id}/shop/sell`).set(asUser('user-sell')).send({ itemId: 'health_potion' }).expect(200);
+    expect(res.body.gold).toBe(5);
+    expect(res.body.character.gold).toBe(c.gold + 5);
+    await request(app).post(`/api/characters/${c.id}/shop/sell`).set(asUser('user-sell')).send({ itemId: 'wooden_sword' }).expect(400); // equipped
+    await request(app).post(`/api/characters/${c.id}/shop/sell`).set(asUser('user-sell')).send({ itemId: 'diamond' }).expect(404);
+  });
 });

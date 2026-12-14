@@ -75,7 +75,7 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
 
   if (showCreation) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center p-4">
+      <div className="min-h-screen flex items-center justify-center p-4">
         <div className="w-full max-w-md">
           <CharacterCreation onCancel={() => setShowCreation(false)} />
           <Button
@@ -90,8 +90,8 @@ export function CharacterSelect({ onBack }: CharacterSelectProps) {
   }
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
-      <div className="pixel-border bg-card p-6 max-w-2xl w-full">
+    <div className="min-h-screen flex items-center justify-center p-4">
+      <div className="qf-panel p-6 max-w-2xl w-full qf-rise">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <Button

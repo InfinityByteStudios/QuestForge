@@ -1,5 +1,5 @@
 import { createContext, useContext, useReducer, ReactNode } from 'react';
-import { GameState, ActionLogEntry } from '@/types/game';
+import { GameState, ActionLogEntry, PanelId, MIN_ZOOM, MAX_ZOOM, defaultZoom, readFlag } from '@/types/game';
 
 interface GameContextType {
   state: GameState;
@@ -8,6 +8,13 @@ interface GameContextType {
 }
 
 type GameAction = 
+  | { type: 'SET_PANEL'; payload: PanelId | null }
+  | { type: 'TOGGLE_PANEL'; payload: PanelId }
+  | { type: 'SET_DIALOG'; payload: string | null }
+  | { type: 'SET_ZOOM'; payload: number }
+  | { type: 'SET_TUTORIAL'; payload: GameState['tutorial'] }
+  | { type: 'SET_DAYNIGHT'; payload: boolean }
+  | { type: 'SET_MINIMAP'; payload: boolean }
   | { type: 'SET_CHARACTER_ID'; payload: string }
   | { type: 'SET_VIEW'; payload: GameState['currentView'] }
   | { type: 'TOGGLE_CHARACTER_CREATION' }
@@ -17,6 +24,12 @@ type GameAction =
   | { type: 'CLEAR_ACTION_LOG' };
 
 const initialState: GameState = {
+  panel: null,
+  dialogNpcId: null,
+  zoom: defaultZoom(),
+  tutorial: 'unknown',
+  dayNight: readFlag('qf_daynight', true),
+  showMinimap: readFlag('qf_minimap', true),
   currentView: 'explore',
   showCharacterCreation: false,
   showInventory: false,
@@ -25,6 +38,25 @@ const initialState: GameState = {
 
 function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
+    case 'SET_PANEL':
+      return { ...state, panel: action.payload, dialogNpcId: action.payload ? null : state.dialogNpcId };
+    case 'TOGGLE_PANEL':
+      return { ...state, panel: state.panel === action.payload ? null : action.payload, dialogNpcId: null };
+    case 'SET_DIALOG':
+      return { ...state, dialogNpcId: action.payload, panel: action.payload ? null : state.panel };
+    case 'SET_ZOOM': {
+      const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, action.payload));
+      localStorage.setItem('qf_zoom', String(zoom));
+      return { ...state, zoom };
+    }
+    case 'SET_TUTORIAL':
+      return { ...state, tutorial: action.payload };
+    case 'SET_DAYNIGHT':
+      localStorage.setItem('qf_daynight', action.payload ? '1' : '0');
+      return { ...state, dayNight: action.payload };
+    case 'SET_MINIMAP':
+      localStorage.setItem('qf_minimap', action.payload ? '1' : '0');
+      return { ...state, showMinimap: action.payload };
     case 'SET_CHARACTER_ID':
       return { ...state, characterId: action.payload };
     case 'SET_VIEW':

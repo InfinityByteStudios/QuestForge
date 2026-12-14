@@ -301,4 +301,21 @@ export class PgStorage extends MemStorage {
     );
     return rows[0] ? { id, ...input } : null;
   }
+
+  // Hidden chests
+  async getOpenedChests(characterId: string): Promise<string[]> {
+    await this.ready();
+    const rows = await query("SELECT chest_id FROM character_chests WHERE character_id = $1", [characterId]);
+    return rows.map((r) => r.chest_id as string);
+  }
+
+  async openChest(characterId: string, chestId: string): Promise<boolean> {
+    await this.ready();
+    const rows = await query(
+      `INSERT INTO character_chests (character_id, chest_id) VALUES ($1,$2)
+       ON CONFLICT (character_id, chest_id) DO NOTHING RETURNING chest_id`,
+      [characterId, chestId],
+    );
+    return rows.length > 0;
+  }
 }
