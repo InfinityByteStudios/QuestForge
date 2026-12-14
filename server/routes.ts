@@ -10,6 +10,24 @@ import {
   equipItemSchema
 } from "../shared/schema";
 import { applyLevelUps, levelFromExperience } from "../shared/leveling";
+import { recipeById } from "../shared/crafting";
+import { chestById, CHESTS } from "../shared/chests";
+import { isZoneId, regionOfZone } from "../shared/world";
+
+type InvEntry = { id: string; name: string; type: string; quantity: number; icon: string };
+
+/** Adds `quantity` of an item to an inventory (returns a new array). */
+function addToInventory(
+  inventory: InvEntry[] | undefined,
+  item: { id: string; name: string; type: string; icon: string },
+  quantity: number,
+): InvEntry[] {
+  const inv = (inventory || []).map(i => ({ ...i }));
+  const existing = inv.find(i => i.id === item.id);
+  if (existing) existing.quantity += quantity;
+  else inv.push({ id: item.id, name: item.name, type: item.type, quantity, icon: item.icon });
+  return inv;
+}
 
 const updateCharacterSchema = insertCharacterSchema.partial().strict();
 
@@ -690,6 +708,99 @@ export function registerApiRoutes(app: Express): void {
       res.json({ enemies: selection, cooldownMs, nextAllowed: now + cooldownMs });
     } catch (error: any) {
       res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Selling: shops buy back at half the listed value. Equipped items must be unequipped first.
+  app.post("/api/characters/:id/shop/sell", async (req, res) => {
+    try {
+      const { itemId, quantity: rawQty } = req.body as { itemId?: string; quantity?: number };
+      if (!itemId) return res.status(400).json({ message: 'Missing itemId' });
+      const quantity = Math.max(1, Math.min(99, Math.floor(Number(rawQty) || 1)));
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) return res.status(404).json({ message: 'Character not found' });
+      if (!character.currentLocationId.endsWith('_shop')) {
+        return res.status(400).json({ message: 'You need to be at a shop to sell' });
+      }
+      const item = await storage.getItem(itemId);
+      if (!item) return res.status(404).json({ message: 'Item not found' });
+      const entry = (character.inventory || []).find(i => i.id === itemId);
+      if (!entry || entry.quantity < quantity) return res.status(400).json({ message: 'Not enough of that item' });
+      const equippedIds = Object.values(character.equipment || {});
+      if (equippedIds.includes(itemId) && entry.quantity - quantity < 1) {
+        return res.status(400).json({ message: 'Unequip it before selling' });
+      }
+      const unit = Math.max(1, Math.floor((item.sellValue || 2) / 2));
+      const inventory = (character.inventory || [])
+        .map(i => (i.id === itemId ? { ...i, quantity: i.quantity - quantity } : i))
+        .filter(i => i.quantity > 0);
+      const updated = await storage.updateCharacter(character.id, { gold: character.gold + unit * quantity, inventory });
+      res.json({ character: updated, sold: item.name, gold: unit * quantity });
+    } catch (error: any) {
+      res.status(400).json({ message: error.message });
+    }
+  });
+
+  // Crafting
+  app.post("/api/characters/:id/craft", async (req, res) => {
+    try {
+      const recipe = recipeById(String(req.body?.recipeId || ''));
+      if (!recipe) return res.status(404).json({ message: 'Unknown recipe' });
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) return res.status(404).json({ message: 'Character not found' });
+      let inventory: InvEntry[] = (character.inventory || []).map(i => ({ ...i }));
+      for (const ing of recipe.ingredients) {
+        const have = inventory.find(i => i.id === ing.id);
+        if (!have || have.quantity < ing.quantity) {
+          return res.status(400).json({ message: `You need ${ing.quantity} x ${ing.id.replace(/_/g, ' ')}` });
+        }
+        have.quantity -= ing.quantity;
+      }
+      inventory = inventory.filter(i => i.quantity > 0);
+      const result = await storage.getItem(recipe.result.id);
+      if (!result) return res.status(500).json({ message: 'Recipe result is missing' });
+      inventory = addToInventory(inventory, result, recipe.result.quantity);
+      const updated = await storage.updateCharacter(character.id, { inventory });
+      res.json({ character: updated, crafted: result.name });
+    } catch (error: any) {
+      res.status(400).json({ message: error.message });
+    }
+  });
+
+  // Hidden chests: one reward per chest per character
+  app.get("/api/characters/:id/chests", async (req, res) => {
+    try {
+      res.json({ opened: await storage.getOpenedChests(req.params.id), total: CHESTS.length });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.post("/api/characters/:id/chests/:chestId/open", async (req, res) => {
+    try {
+      const chest = chestById(req.params.chestId);
+      if (!chest) return res.status(404).json({ message: 'Chest not found' });
+      const character = await storage.getCharacter(req.params.id);
+      if (!character) return res.status(404).json({ message: 'Character not found' });
+      const loc = character.currentLocationId;
+      if (!isZoneId(loc) || regionOfZone(loc) !== chest.region) {
+        return res.status(400).json({ message: 'That chest is too far away' });
+      }
+      const fresh = await storage.openChest(character.id, chest.id);
+      if (!fresh) return res.status(409).json({ message: 'You already opened this chest' });
+      let inventory: InvEntry[] = character.inventory || [];
+      const names: string[] = [];
+      for (const reward of chest.reward.items || []) {
+        const item = await storage.getItem(reward.id);
+        if (!item) continue;
+        inventory = addToInventory(inventory, item, reward.quantity);
+        names.push(`${reward.quantity} x ${item.name}`);
+      }
+      const updated = await storage.updateCharacter(character.id, { gold: character.gold + chest.reward.gold, inventory });
+      const opened = await storage.getOpenedChests(character.id);
+      res.json({ character: updated, gold: chest.reward.gold, items: names, openedCount: opened.length, total: CHESTS.length });
+    } catch (error: any) {
+      res.status(400).json({ message: error.message });
     }
   });
 

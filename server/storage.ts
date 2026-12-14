@@ -73,6 +73,11 @@ export interface IStorage {
   getAllAchievements(): Promise<Achievement[]>;
   getCharacterAchievements(characterId: string): Promise<CharacterAchievement[]>;
   unlockAchievement(characterAchievement: InsertCharacterAchievement): Promise<CharacterAchievement | null>;
+
+  // Hidden chests (each can be opened once per character)
+  getOpenedChests(characterId: string): Promise<string[]>;
+  /** Marks a chest opened. Resolves false if this character already opened it. */
+  openChest(characterId: string, chestId: string): Promise<boolean>;
 }
 
 /** Starter kit every new character receives. */
@@ -117,6 +122,7 @@ export class MemStorage implements IStorage {
   private owners: Map<string, string> = new Map();
   private achievements: Map<string, Achievement>;
   private characterAchievements: Map<string, CharacterAchievement>;
+  private openedChests: Set<string>;
 
   constructor() {
     this.characters = new Map();
@@ -131,6 +137,7 @@ export class MemStorage implements IStorage {
     this.explorationCooldowns = new Map<string, number>();
     this.achievements = new Map();
     this.characterAchievements = new Map();
+    this.openedChests = new Set();
     
     this.initializeGameData();
   }
@@ -311,15 +318,25 @@ export class MemStorage implements IStorage {
         stats: { health: 10 },
         consumable: true,
         sellValue: 5
+      },
+      {
+        id: "elixir",
+        name: "Elixir",
+        type: "consumable",
+        icon: "🧪",
+        description: "A potent brew that restores 100 HP",
+        stats: { health: 100 },
+        consumable: true,
+        sellValue: 60
       }
     ];
     
   items.forEach(item => this.items.set(item.id, item));
 
   // Define per-location shop inventories (basic example)
-  this.shopInventories.set('village_shop', ['wooden_sword', 'sword', 'shield', 'health_potion']);
+  this.shopInventories.set('village_shop', ['wooden_sword', 'sword', 'shield', 'health_potion', 'herb']);
   const forestInventory = ['sword', 'steel_sword', 'iron_shield', 'health_potion', 'herb'];
-  const ruinsInventory = ['steel_sword', 'steel_shield', 'magic_scroll', 'health_potion'];
+  const ruinsInventory = ['steel_sword', 'steel_shield', 'magic_scroll', 'health_potion', 'elixir'];
   this.shopInventories.set('dark_forest_shop', forestInventory);
   this.shopInventories.set('ruins_shop', ruinsInventory);
   // Also allow shopping directly in combat areas if player expects it
@@ -381,6 +398,50 @@ export class MemStorage implements IStorage {
         experience: 35,
         gold: 20,
         icon: "🥷",
+        locationId: "ruins"
+      },
+      {
+        id: "rat",
+        name: "Field Rat",
+        health: 25,
+        attack: 2,
+        defense: 0,
+        experience: 8,
+        gold: 2,
+        icon: "🐀",
+        locationId: "village"
+      },
+      {
+        id: "spider",
+        name: "Giant Spider",
+        health: 85,
+        attack: 9,
+        defense: 2,
+        experience: 30,
+        gold: 9,
+        icon: "🕷️",
+        locationId: "forest"
+      },
+      {
+        id: "wraith",
+        name: "Restless Wraith",
+        health: 110,
+        attack: 14,
+        defense: 4,
+        experience: 55,
+        gold: 30,
+        icon: "👻",
+        locationId: "ruins"
+      },
+      {
+        id: "bone_king",
+        name: "Bone King",
+        health: 420,
+        attack: 22,
+        defense: 10,
+        experience: 500,
+        gold: 300,
+        icon: "👑",
         locationId: "ruins"
       }
     ];
@@ -448,6 +509,46 @@ export class MemStorage implements IStorage {
         targetAmount: 10,
         reward: { experience: 400, gold: 120 },
         locationId: "forest"
+      },
+      {
+        id: "rat_catcher",
+        title: "Rat Catcher",
+        description: "Pip's family farm is overrun with rats. Clear out five of them!",
+        type: "kill",
+        target: "rat",
+        targetAmount: 5,
+        reward: { experience: 40, gold: 15, items: [{ id: "herb", quantity: 2 }] },
+        locationId: "village"
+      },
+      {
+        id: "spider_nest",
+        title: "Spider Nest",
+        description: "Giant spiders have woven webs across the forest trails. Cut them down.",
+        type: "kill",
+        target: "spider",
+        targetAmount: 6,
+        reward: { experience: 350, gold: 90, items: [{ id: "health_potion", quantity: 2 }] },
+        locationId: "forest"
+      },
+      {
+        id: "wraith_hunt",
+        title: "Restless Spirits",
+        description: "Vael says the wraiths of the ruins cannot rest. Lay six of them to peace.",
+        type: "kill",
+        target: "wraith",
+        targetAmount: 6,
+        reward: { experience: 600, gold: 150, items: [{ id: "magic_scroll", quantity: 1 }] },
+        locationId: "ruins"
+      },
+      {
+        id: "bone_king_slayer",
+        title: "Slay the Bone King",
+        description: "A crowned skeleton rules the north end of the ruins. End his reign.",
+        type: "kill",
+        target: "bone_king",
+        targetAmount: 1,
+        reward: { experience: 1500, gold: 500, items: [{ id: "steel_shield", quantity: 1 }] },
+        locationId: "ruins"
       }
     ];
     
@@ -507,9 +608,51 @@ export class MemStorage implements IStorage {
       {
         id: "explorer",
         title: "Explorer",
-        description: "Visit all locations",
+        description: "Reach the Ancient Ruins",
         icon: "🗺️",
         category: "exploration"
+      },
+      {
+        id: "forest_pioneer",
+        title: "Forest Pioneer",
+        description: "Step into the Dark Forest",
+        icon: "🌲",
+        category: "exploration"
+      },
+      {
+        id: "treasure_hunter",
+        title: "Treasure Hunter",
+        description: "Open your first hidden chest",
+        icon: "🧰",
+        category: "exploration"
+      },
+      {
+        id: "chest_collector",
+        title: "Chest Collector",
+        description: "Open every hidden chest",
+        icon: "💎",
+        category: "exploration"
+      },
+      {
+        id: "crafter",
+        title: "Apprentice Brewer",
+        description: "Craft your first item",
+        icon: "⚗️",
+        category: "progression"
+      },
+      {
+        id: "shopper",
+        title: "Window Shopper",
+        description: "Buy or sell something at a shop",
+        icon: "🛒",
+        category: "progression"
+      },
+      {
+        id: "boss_slayer",
+        title: "Kingslayer",
+        description: "Defeat the Bone King",
+        icon: "👑",
+        category: "combat"
       }
     ];
     
@@ -545,6 +688,7 @@ export class MemStorage implements IStorage {
     for (const [qid, q] of Array.from(this.characterQuests.entries())) if (q.characterId === id) this.characterQuests.delete(qid);
     for (const [sid, c] of Array.from(this.combatSessions.entries())) if (c.characterId === id) this.combatSessions.delete(sid);
     for (const [aid, a] of Array.from(this.characterAchievements.entries())) if (a.characterId === id) this.characterAchievements.delete(aid);
+    for (const k of Array.from(this.openedChests)) if (k.startsWith(`${id}:`)) this.openedChests.delete(k);
   }
 
   async getCharacterOwner(id: string): Promise<string | null> {
@@ -733,6 +877,18 @@ export class MemStorage implements IStorage {
     
     this.characterAchievements.set(id, characterAchievement);
     return characterAchievement;
+  }
+
+  async getOpenedChests(characterId: string): Promise<string[]> {
+    const prefix = `${characterId}:`;
+    return Array.from(this.openedChests).filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length));
+  }
+
+  async openChest(characterId: string, chestId: string): Promise<boolean> {
+    const key = `${characterId}:${chestId}`;
+    if (this.openedChests.has(key)) return false;
+    this.openedChests.add(key);
+    return true;
   }
 }
 

@@ -182,3 +182,56 @@
     background: rgba(47, 79, 79, 0.8);
   }
 }
+
+/* ---- Title screen scene + menu polish ---- */
+@keyframes qf-twinkle { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+@keyframes qf-cloud-drift { from { transform: translateX(-25vw); } to { transform: translateX(110vw); } }
+@keyframes qf-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+@keyframes qf-glow { 0%, 100% { opacity: 0.55; transform: scale(1); } 50% { opacity: 0.9; transform: scale(1.06); } }
+@keyframes qf-firefly {
+  0% { opacity: 0; transform: translate(0, 0); }
+  15% { opacity: 1; }
+  50% { transform: translate(18px, -26px); opacity: 0.9; }
+  85% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-12px, -52px); }
+}
+@keyframes qf-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes qf-blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.35; } }
+
+.qf-star { animation: qf-twinkle 3s ease-in-out infinite; }
+.qf-moon { filter: drop-shadow(0 0 18px rgba(255, 246, 208, 0.55)); }
+.qf-cloud { left: 0; animation: qf-cloud-drift 100s linear infinite; }
+.qf-float { animation: qf-float 4s ease-in-out infinite; }
+.qf-glow { animation: qf-glow 4s ease-in-out infinite; }
+.qf-rise { animation: qf-rise 0.6s ease-out both; }
+.qf-blink { animation: qf-blink 1.2s steps(1) infinite; }
+.qf-firefly {
+  width: 4px; height: 4px; background: #ffe98a;
+  box-shadow: 0 0 8px 3px rgba(255, 233, 138, 0.55);
+  opacity: 0; animation: qf-firefly 8s ease-in-out infinite;
+}
+
+/* Parchment panel used by the sign-in card and menu */
+.qf-panel {
+  background: linear-gradient(180deg, rgba(40, 24, 14, 0.94), rgba(26, 15, 9, 0.96));
+  border: 4px solid #8b5a2b;
+  box-shadow:
+    0 0 0 4px #2a170b,
+    inset 0 0 0 2px #c99a5b,
+    inset 0 0 40px rgba(0, 0, 0, 0.45),
+    0 18px 40px rgba(0, 0, 0, 0.55);
+}
+.qf-input {
+  background: #120a05; border: 3px solid #5a3a1c; color: #fff; padding: 10px 12px;
+  font-size: 12px; width: 100%; outline: none; border-radius: 0;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.6);
+  transition: border-color 0.12s;
+}
+.qf-input:focus { border-color: #ffd700; }
+.qf-input::placeholder { color: rgba(255, 255, 255, 0.28); }
+.qf-title-text { text-shadow: 3px 3px 0 #000, 0 0 18px rgba(255, 215, 0, 0.35); }
+
+@media (prefers-reduced-motion: reduce) {
+  .qf-star, .qf-cloud, .qf-float, .qf-glow, .qf-rise, .qf-blink, .qf-firefly { animation: none !important; }
+  .qf-firefly { opacity: 0.7; }
+}
