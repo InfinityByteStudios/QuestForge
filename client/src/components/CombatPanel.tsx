@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CombatSession, Enemy, Character } from '@shared/schema';
 import { levelFromExperience, cumulativeXpForLevel } from '@shared/leveling';
@@ -6,7 +7,6 @@ import { apiRequest } from '@/lib/queryClient';
 import { CombatResult } from '@/types/game';
 import { useToast } from '@/hooks/use-toast';
 import { checkAchievements } from '@/lib/achievements';
-import { Button } from '@/components/ui/button';
 
 export function CombatPanel() {
   const { state, addToActionLog } = useGame();
@@ -168,146 +168,52 @@ export function CombatPanel() {
   const healthPotion = character?.inventory?.find(item => item.id === 'health_potion');
   const canUseHealthPotion = healthPotion && healthPotion.quantity > 0 && character && character.health < character.maxHealth;
 
-  if (!combat || !enemy) {
-    return (
-      <div className="pixel-border bg-card p-3">
-        <h2 className="text-accent text-xs mb-3">COMBAT STATUS</h2>
-        <div className="text-xs text-center mb-3">
-          <div data-testid="text-combat-status">No Active Combat</div>
-        </div>
-        
-        <div className="space-y-1 opacity-50">
-          <Button 
-            className="pixel-button pixel-border bg-primary text-primary-foreground w-full py-2 text-xs" 
-            disabled
-          >
-            ⚔️ ATTACK
-          </Button>
-          <Button 
-            className="pixel-button pixel-border bg-secondary text-secondary-foreground w-full py-2 text-xs" 
-            disabled
-          >
-            🛡️ DEFEND
-          </Button>
-          <Button 
-            className="pixel-button pixel-border bg-ui text-foreground w-full py-2 text-xs" 
-            disabled
-          >
-            🔮 MAGIC
-          </Button>
-          <Button 
-            className="pixel-button pixel-border bg-destructive text-destructive-foreground w-full py-2 text-xs" 
-            disabled
-          >
-            🏃 FLEE
-          </Button>
-        </div>
+  // Keyboard / mouse controls: Space or click = attack, G = defend, R = magic, F = flee
+  const act = useRef<(a: string) => void>(() => {});
+  act.current = handleCombatAction;
+  const potion = useRef<() => void>(() => {});
+  potion.current = () => { if (canUseHealthPotion && !useItemMutation.isPending) handleUseItem('health_potion'); };
+  const inFight = !!combat && !!enemy;
+  useEffect(() => {
+    if (!inFight) return;
+    const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === 'Space') { e.preventDefault(); act.current('attack'); }
+      else if (e.code === 'KeyG') act.current('defend');
+      else if (e.code === 'KeyR') act.current('magic');
+      else if (e.code === 'KeyF') act.current('flee');
+      else if (e.code === 'KeyQ') potion.current();
+    };
+    const onDown = (e: PointerEvent) => {
+      if (e.button === 0 && e.target instanceof HTMLCanvasElement) act.current('attack');
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onDown);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('pointerdown', onDown); };
+  }, [inFight]);
 
-        <div className="mt-4 pixel-border bg-background p-2 opacity-50">
-          <div className="text-xs text-center mb-2">ENEMY</div>
-          <div className="pixel-border bg-card w-12 h-12 mx-auto mb-2 flex items-center justify-center">
-            <span className="text-destructive">👹</span>
-          </div>
-          <div className="text-xs text-center">
-            <div>No Enemy</div>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  if (!combat || !enemy) return null;
 
-  // Adjust displayed max health for training dummy since server scales starting health dynamically
-  let displayedEnemyMaxHealth = enemy.health;
+  let maxHp = enemy.health;
   if (enemy.id === 'training_dummy' && character) {
-    // Mirror server logic: 30 + (level-1)*10 capped at 30 + 10*20
-    const scaled = 30 + (character.level - 1) * 10;
-    displayedEnemyMaxHealth = Math.min(scaled, 30 + 10 * 20);
+    maxHp = Math.min(30 + (character.level - 1) * 10, 30 + 10 * 20);
   }
-  const enemyHealthPercent = (combat.enemyHealth / displayedEnemyMaxHealth) * 100;
+  const pct = Math.max(0, Math.min(100, (combat.enemyHealth / maxHp) * 100));
+  const mine = combat.turn === 'player';
 
   return (
-    <div className="pixel-border bg-card p-3">
-      <h2 className="text-accent text-xs mb-3">COMBAT STATUS</h2>
-      <div className="text-xs text-center mb-3">
-        <div className="text-destructive font-bold" data-testid="text-combat-active">ACTIVE COMBAT</div>
-        <div className="text-xs mt-1">
-          Turn: {combat.turn === 'player' ? 'YOUR TURN' : 'ENEMY TURN'}
-        </div>
-        {combat.lastEnemyAttackAt ? (
-          <div className="text-[10px] text-muted-foreground mt-1">
-            Last hit: {combat.lastEnemyAttackDamage} dmg {Math.max(0, Math.floor((Date.now() - combat.lastEnemyAttackAt)/1000))}s ago
-          </div>
-        ) : (
-          <div className="text-[10px] text-muted-foreground mt-1">Enemy preparing...</div>
-        )}
+    <div className="pixel-border bg-card/90 px-3 py-2 text-xs pointer-events-none" data-testid="text-combat-active">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-bold" data-testid="text-enemy-name">{enemy.icon} {enemy.name}</span>
+        <span className="text-destructive" data-testid="text-enemy-health">{combat.enemyHealth}/{maxHp}</span>
       </div>
-      
-      {/* Combat Actions */}
-      <div className="space-y-1">
-        <Button 
-          className="pixel-button pixel-border bg-primary text-primary-foreground w-full py-2 text-xs"
-          onClick={() => handleCombatAction('attack')}
-          disabled={combat.turn !== 'player' || combatActionMutation.isPending}
-          data-testid="button-attack"
-        >
-          ⚔️ ATTACK
-        </Button>
-        <Button 
-          className="pixel-button pixel-border bg-secondary text-secondary-foreground w-full py-2 text-xs"
-          onClick={() => handleCombatAction('defend')}
-          disabled={combat.turn !== 'player' || combatActionMutation.isPending}
-          data-testid="button-defend"
-        >
-          🛡️ DEFEND
-        </Button>
-        <Button 
-          className="pixel-button pixel-border bg-ui text-foreground w-full py-2 text-xs"
-          onClick={() => handleCombatAction('magic')}
-          disabled={combat.turn !== 'player' || combatActionMutation.isPending}
-          data-testid="button-magic"
-        >
-          🔮 MAGIC
-        </Button>
-        <Button 
-          className="pixel-button pixel-border bg-destructive text-destructive-foreground w-full py-2 text-xs"
-          onClick={() => handleCombatAction('flee')}
-          disabled={combat.turn !== 'player' || combatActionMutation.isPending}
-          data-testid="button-flee"
-        >
-          🏃 FLEE
-        </Button>
-        
-        {/* Use Health Potion */}
-        {healthPotion && (
-          <Button 
-            className="pixel-button pixel-border bg-success text-white w-full py-2 text-xs mt-2"
-            onClick={() => handleUseItem('health_potion')}
-            disabled={!canUseHealthPotion || useItemMutation.isPending}
-            data-testid="button-use-potion"
-          >
-            💊 USE POTION ({healthPotion.quantity})
-          </Button>
-        )}
+      <div className="pixel-border bg-background h-2 mt-1">
+        <div className="health-bar h-full" style={{ '--health-percent': `${pct}%` } as React.CSSProperties} />
       </div>
-
-      {/* Enemy Info */}
-      <div className="mt-4 pixel-border bg-background p-2">
-        <div className="text-xs text-center mb-2">ENEMY</div>
-        <div className="pixel-border bg-card w-12 h-12 mx-auto mb-2 flex items-center justify-center">
-          <span className="text-destructive">{enemy.icon}</span>
-        </div>
-        <div className="text-xs text-center">
-          <div className="font-bold" data-testid="text-enemy-name">{enemy.name}</div>
-          <div className="text-destructive" data-testid="text-enemy-health">
-            HP: {combat.enemyHealth}/{displayedEnemyMaxHealth}
-          </div>
-          <div className="pixel-border bg-background h-2 mt-1">
-            <div 
-              className="health-bar h-full" 
-              style={{ '--health-percent': `${enemyHealthPercent}%` } as React.CSSProperties}
-            />
-          </div>
-        </div>
+      <div className="mt-1 text-[10px] text-muted-foreground">
+        {mine ? 'Space/click: attack · G: defend · R: magic · F: flee' : 'Enemy turn…'}
+        {healthPotion ? ` · Q: potion (${healthPotion.quantity})` : ''}
       </div>
     </div>
   );

@@ -587,10 +587,10 @@ export function WalkableWorld() {
     let last = performance.now();
 
     const update = (dt: number, now: number) => {
-      const { character: char, combatActive: inCombat, uiOpen: blocked } = latest.current;
+      const { character: char, uiOpen: blocked } = latest.current;
       if (!char || !g.ready || g.charId !== char.id) return;
       const level = levelFromExperience(char.experience);
-      const paused = inCombat || g.starting || char.health <= 0 || blocked;
+      const paused = g.starting || char.health <= 0 || blocked;
 
       // Player movement: keys first, then a click-to-travel route
       let ix = 0, iy = 0;
@@ -715,7 +715,7 @@ export function WalkableWorld() {
         }
 
         // Contact starts a fight (dummies too: walk into them to practise)
-        if (!paused && playerInRegion && now >= g.graceUntil && dToPlayer < contact) {
+        if (!paused && !latest.current.combatActive && playerInRegion && now >= g.graceUntil && dToPlayer < contact) {
           startFight(e);
           break;
         }
@@ -889,7 +889,7 @@ export function WalkableWorld() {
       />
 
       {combatActive && (
-        <div className="absolute inset-x-2 bottom-24 sm:inset-x-auto sm:right-3 sm:top-[218px] sm:bottom-auto sm:w-72 max-h-[70%] overflow-auto z-20">
+        <div className="absolute inset-x-2 bottom-24 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:bottom-6 sm:w-96 z-20">
           <CombatPanel />
         </div>
       )}
