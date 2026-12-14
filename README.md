@@ -75,17 +75,16 @@ Pushing to the connected Git repository triggers Netlify build:
 2. Executes `npm run build` (bundles client) and builds functions.
 3. Deploys static assets & functions. Functions are available under `/.netlify/functions/<name>`.
 
-### Serverless API Wrapper
-All Express API routes are now also exposed through a single Netlify Function `api` (file: `netlify/functions/api.ts`). Redirects route `/api/*` to that function. Caveats:
-- In-memory storage resets on cold starts (character progress not persisted between cold containers).
-- High-frequency combat polling may create more cold starts; consider batching or migrating to a persistent DB.
-- For production persistence, replace `storage` with a real database (Drizzle schema in `shared/` can be leveraged).
+### Serverless API
+All API routes live in `server/routes.ts` (`registerApiRoutes`) and are mounted by both the local Express server and the Netlify Function `netlify/functions/api.ts`, so the two always expose the same endpoints. Redirects send `/api/*` to that function.
 
-Local test:
-```
-netlify dev
-# then hit http://localhost:8888/api/locations
-```
+### Storage (Neon)
+Player data (characters, quests, combat sessions, achievements) is stored in Neon Postgres via `server/pgStorage.ts`. Tables are created automatically on first use (`server/db.ts`). Static game content (locations, items, enemies, quests) is defined in `server/storage.ts`. If `DATABASE_URL` is not set, the server falls back to in-memory storage for local development.
+
+### Accounts (Neon Auth)
+Sign-in uses Neon's managed Better Auth (`@neon/auth`) with email and password. The game requires an account: the home page shows a create-account / sign-in form, and characters are saved to the account in Neon. The browser sends a short-lived JWT as a bearer token; `server/auth.ts` verifies it against the auth service's JWKS and only lets the owner touch their characters.
+
+Auth is declared in `neon.ts` (`auth: true`). Production and preview origins must be trusted origins on the Neon Auth branch (`neon neon-auth domain add <origin>`).
 
 ### Roadmap for Full Migration
 Currently the Express server remains separate (not deployed to Netlify). To migrate:
@@ -98,31 +97,29 @@ For any additions, follow the established patterns in `shared/` for reusable log
 
 ## Environment Variables
 
-For Netlify deployment, set these environment variables in your Netlify dashboard:
+- `DATABASE_URL` - Neon connection string (required in production)
+- `VITE_NEON_AUTH_URL` - Neon Auth endpoint for the browser (defaults to this project's endpoint)
+- `NEON_AUTH_JWKS_URL` - JWKS URL used by the API to verify tokens (defaults to this project's)
 
-### Required
-- `SESSION_SECRET` - Random secret for sessions
-- `FIREBASE_API_KEY` - Your Firebase API key
-- `FIREBASE_AUTH_DOMAIN` - Your Firebase auth domain
-- `FIREBASE_PROJECT_ID` - Your Firebase project ID
-- `FIREBASE_STORAGE_BUCKET` - Your Firebase storage bucket
-- `FIREBASE_MESSAGING_SENDER_ID` - Your Firebase messaging sender ID
-- `FIREBASE_APP_ID` - Your Firebase app ID
-
-### Development
-Copy `.env.example` to `.env` and fill in your values for local development.
+Copy `.env.example` to `.env.local` for local development.
 
 ## Health Checks
 
 The API includes health check endpoints:
 - `GET /api/health` - Basic health status with platform info
-- `GET /api/ready` - Readiness check with service status
+- `GET /api/ready` - Readiness check including the Neon connection
 
 ## Features
 
-✅ **In-Memory Storage** - Fast game state management (resets on serverless cold starts)
-✅ **Firebase Integration** - Ready for authentication and additional services
+✅ **Neon Postgres Storage** - Persistent characters, quests and combat
+✅ **Neon Auth** - Email and password accounts; characters are tied to the account
 ✅ **CORS Configuration** - Automatically handles Netlify URLs and deploy previews
 ✅ **Rate Limiting** - Serverless-friendly API protection
 ✅ **Error Handling** - Centralized error management with Zod validation
 ✅ **Testing** - Jest tests for both server and Netlify functions
+
+## Playing
+
+The game is a walkable top-down world. Sign in or create an account, then move with **WASD** or the **arrow keys** (on-screen arrows on touch devices). The world has four connected areas: the Village, the Training Grounds to the north, the Dark Forest to the east (level 5) and the Ancient Ruins beyond it (level 15). Enemies roam their areas and chase you when you get close; touching one starts a fight, and a combat panel appears over the map. Each shop is a plaza in front of a shop building, and standing on it opens the shop. Plazas are safe from enemies.
+
+World layout and collision live in `shared/world.ts` (tested in `shared/__tests__`); rendering and the game loop are in `client/src/components/WalkableWorld.tsx` and `client/src/game/draw.ts`.

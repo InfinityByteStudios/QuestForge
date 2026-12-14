@@ -1,5 +1,6 @@
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
+import healthRoutes from "./routes/health";
 import { setupVite, serveStatic, log } from "./vite";
 import { validateEnv } from "./config/env";
 import { isAppError } from "./types/errors";
@@ -42,6 +43,7 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  app.use("/api", healthRoutes);
   const server = await registerRoutes(app);
 
   // Global error handler with proper typing

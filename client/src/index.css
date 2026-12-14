@@ -160,6 +160,12 @@
       "bottom-panel bottom-panel bottom-panel";
   }
 
+  @media (min-width: 1024px) {
+    .game-layout.game-layout-no-right {
+      grid-template-columns: 300px 1fr 0;
+    }
+  }
+
   @media (max-width: 1023px) {
     .game-layout {
       grid-template-columns: 1fr;

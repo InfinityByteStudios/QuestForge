@@ -3,11 +3,10 @@ import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { CharacterSelect } from '@/components/CharacterSelect';
 import { SettingsModal } from '@/components/SettingsModal';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { GooglePixelIcon, GithubPixelIcon } from '@/components/PixelIcons';
+import { AuthForm } from '@/components/AuthForm';
 
 export default function HomePage() {
-  const { user, signInGoogle, signInGithub, signInAnonymous, signOut } = useAuth();
+  const { user, loading, signOut } = useAuth();
   const [showCharacterSelect, setShowCharacterSelect] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
 
@@ -21,61 +20,50 @@ export default function HomePage() {
         {/* Logo */}
         <div className="text-center">
           <img 
-            src="/.netlify/images?url=/assets/QuestForge%20Logo.png&w=192&h=192&fit=contain" 
+            src="/questforge-logo.png" 
             alt="QuestForge" 
-            className="w-48 h-48 mx-auto object-contain"
+            className="w-64 h-48 mx-auto object-contain"
           />
         </div>
 
-        {/* Main Menu Buttons */}
-        <div className="space-y-4">
-          <Button
-            className="pixel-button pixel-border bg-accent text-accent-foreground w-full py-6 text-xl font-bold hover:bg-accent/90"
-            onClick={() => setShowCharacterSelect(true)}
-          >
-            PLAY
-          </Button>
+        {loading ? (
+          <p className="text-center text-xs text-muted-foreground">Loading...</p>
+        ) : !user ? (
+          <div className="pixel-border bg-card p-4">
+            <AuthForm />
+          </div>
+        ) : (
+          <>
+            {/* Main Menu Buttons */}
+            <div className="space-y-4">
+              <Button
+                className="pixel-button pixel-border bg-accent text-accent-foreground w-full py-6 text-xl font-bold hover:bg-accent/90"
+                onClick={() => setShowCharacterSelect(true)}
+              >
+                PLAY
+              </Button>
 
-          <Button
-            className="pixel-button pixel-border bg-secondary/50 text-secondary-foreground w-full py-3 text-sm hover:bg-secondary/70"
-            onClick={() => setShowSettings(true)}
-          >
-            SETTINGS
-          </Button>
-        </div>
+              <Button
+                className="pixel-button pixel-border bg-secondary/50 text-secondary-foreground w-full py-3 text-sm hover:bg-secondary/70"
+                onClick={() => setShowSettings(true)}
+              >
+                SETTINGS
+              </Button>
+            </div>
 
-        {/* Minimal Auth Status */}
-        <div className="text-center">
-          {user ? (
-            <button
-              className="text-xs text-muted-foreground hover:text-foreground transition-colors underline"
-              onClick={() => signOut()}
-            >
-              Sign Out
-            </button>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button className="text-xs text-muted-foreground hover:text-foreground transition-colors underline">
-                  Sign In
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="center" className="min-w-[200px]">
-                <DropdownMenuItem onClick={() => signInGoogle()} className="flex items-center gap-2">
-                  <GooglePixelIcon />
-                  <span>Google</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => signInGithub()} className="flex items-center gap-2">
-                  <GithubPixelIcon />
-                  <span>GitHub</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => signInAnonymous()}>
-                  <span>Guest</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-        </div>
+            <div className="text-center space-y-1">
+              <p className="text-[10px] text-muted-foreground" data-testid="text-signed-in">
+                Signed in as {user.email}
+              </p>
+              <button
+                className="text-xs text-muted-foreground hover:text-foreground transition-colors underline"
+                onClick={() => signOut()}
+              >
+                Sign Out
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Modals */}

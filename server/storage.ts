@@ -17,14 +17,20 @@ import {
   type InsertAchievement,
   type CharacterAchievement,
   type InsertCharacterAchievement
-} from "@shared/schema";
+} from "../shared/schema";
 import { randomUUID } from "crypto";
 
 export interface IStorage {
   // Character operations
   getCharacter(id: string): Promise<Character | undefined>;
-  createCharacter(character: InsertCharacter): Promise<Character>;
+  createCharacter(character: InsertCharacter, userId?: string | null): Promise<Character>;
   updateCharacter(id: string, updates: Partial<Character>): Promise<Character>;
+  deleteCharacter(id: string): Promise<void>;
+  /** Owner (auth uid) of a character, or null when it is an unowned/guest character. */
+  getCharacterOwner(id: string): Promise<string | null>;
+  listCharactersByUser(userId: string): Promise<Character[]>;
+  getExploreCooldown(characterId: string): Promise<number>;
+  setExploreCooldown(characterId: string, until: number): Promise<void>;
   
   // Location operations
   getLocation(id: string): Promise<Location | undefined>;
@@ -49,7 +55,13 @@ export interface IStorage {
   // Combat operations
   getCombatSession(characterId: string): Promise<CombatSession | undefined>;
   createCombatSession(session: InsertCombatSession): Promise<CombatSession>;
-  updateCombatSession(id: string, updates: Partial<CharacterQuest>): Promise<CombatSession>;
+  updateCombatSession(id: string, updates: Partial<CombatSession>): Promise<CombatSession>;
+  /**
+   * Atomically claims the enemy's scheduled auto-attack. Resolves to the updated
+   * session only for the single caller whose `expectedNextAttackAt` still matches;
+   * concurrent pollers get null, so an attack is never applied twice.
+   */
+  claimEnemyAttack(id: string, expectedNextAttackAt: number, updates: Partial<CombatSession>): Promise<CombatSession | null>;
   deleteCombatSession(id: string): Promise<void>;
   
   // Item operations
@@ -63,6 +75,35 @@ export interface IStorage {
   unlockAchievement(characterAchievement: InsertCharacterAchievement): Promise<CharacterAchievement | null>;
 }
 
+/** Starter kit every new character receives. */
+const STARTER_INVENTORY: Character["inventory"] = [
+  { id: "wooden_sword", name: "Wooden Sword", type: "weapon", quantity: 1, icon: "🗡️" },
+  { id: "shield", name: "Wooden Shield", type: "armor", quantity: 1, icon: "🛡️" },
+  { id: "health_potion", name: "Health Potion", type: "consumable", quantity: 3, icon: "💊" }
+];
+
+export function buildNewCharacter(id: string, input: InsertCharacter): Character {
+  return {
+    ...input,
+    id,
+    level: input.level || 1,
+    experience: input.experience || 0,
+    health: input.health || 100,
+    maxHealth: input.maxHealth || 100,
+    strength: input.strength || 10,
+    magic: input.magic || 10,
+    agility: input.agility || 10,
+    defense: input.defense || 10,
+    gold: input.gold || 50,
+    unspentPoints: input.unspentPoints || 0,
+    currentLocationId: input.currentLocationId || "village",
+    equipment: input.equipment && Object.keys(input.equipment).length > 0
+      ? input.equipment
+      : { weapon: "wooden_sword", armor: "shield" },
+    inventory: STARTER_INVENTORY.map(i => ({ ...i }))
+  };
+}
+
 export class MemStorage implements IStorage {
   private characters: Map<string, Character>;
   private locations: Map<string, Location>;
@@ -73,6 +114,7 @@ export class MemStorage implements IStorage {
   private items: Map<string, Item>;
   private shopInventories: Map<string, string[]>; // locationId -> item ids
   private explorationCooldowns: Map<string, number>;
+  private owners: Map<string, string> = new Map();
   private achievements: Map<string, Achievement>;
   private characterAchievements: Map<string, CharacterAchievement>;
 
@@ -318,6 +360,28 @@ export class MemStorage implements IStorage {
         gold: 25,
         icon: "💀",
         locationId: "ruins"
+      },
+      {
+        id: "wolf",
+        name: "Grey Wolf",
+        health: 70,
+        attack: 7,
+        defense: 1,
+        experience: 20,
+        gold: 6,
+        icon: "🐺",
+        locationId: "forest"
+      },
+      {
+        id: "bandit",
+        name: "Road Bandit",
+        health: 95,
+        attack: 10,
+        defense: 3,
+        experience: 35,
+        gold: 20,
+        icon: "🥷",
+        locationId: "ruins"
       }
     ];
     
@@ -352,7 +416,7 @@ export class MemStorage implements IStorage {
         type: "kill",
         target: "bandit",
         targetAmount: 4,
-        reward: { experience: 300, gold: 100, items: [{ id: "iron_sword", quantity: 1 }] },
+        reward: { experience: 300, gold: 100, items: [{ id: "sword", quantity: 1 }] },
         locationId: "village"
       },
       {
@@ -457,30 +521,11 @@ export class MemStorage implements IStorage {
     return this.characters.get(id);
   }
 
-  async createCharacter(insertCharacter: InsertCharacter): Promise<Character> {
+  async createCharacter(insertCharacter: InsertCharacter, userId: string | null = null): Promise<Character> {
     const id = randomUUID();
-    const character: Character = { 
-      ...insertCharacter, 
-      id,
-      level: insertCharacter.level || 1,
-      experience: insertCharacter.experience || 0,
-      health: insertCharacter.health || 100,
-      maxHealth: insertCharacter.maxHealth || 100,
-      strength: insertCharacter.strength || 10,
-      magic: insertCharacter.magic || 10,
-      agility: insertCharacter.agility || 10,
-      defense: insertCharacter.defense || 10,
-      gold: insertCharacter.gold || 50,
-        unspentPoints: insertCharacter as any && (insertCharacter as any).unspentPoints ? (insertCharacter as any).unspentPoints : 0,
-      currentLocationId: insertCharacter.currentLocationId || 'village',
-      equipment: (insertCharacter.equipment as any) || { weapon: 'wooden_sword', armor: 'shield' },
-      inventory: [
-        { id: "wooden_sword", name: "Wooden Sword", type: "weapon", quantity: 1, icon: "🗡️" },
-        { id: "shield", name: "Wooden Shield", type: "armor", quantity: 1, icon: "🛡️" },
-        { id: "health_potion", name: "Health Potion", type: "consumable", quantity: 3, icon: "💊" }
-      ]
-    };
+    const character: Character = buildNewCharacter(id, insertCharacter);
     this.characters.set(id, character);
+    if (userId) this.owners.set(id, userId);
     return character;
   }
 
@@ -488,9 +533,26 @@ export class MemStorage implements IStorage {
     const character = this.characters.get(id);
     if (!character) throw new Error("Character not found");
     
-    const updated = { ...character, ...updates };
+    const updated = { ...character, ...updates, id };
     this.characters.set(id, updated);
     return updated;
+  }
+
+  async deleteCharacter(id: string): Promise<void> {
+    this.characters.delete(id);
+    this.owners.delete(id);
+    this.explorationCooldowns.delete(id);
+    for (const [qid, q] of Array.from(this.characterQuests.entries())) if (q.characterId === id) this.characterQuests.delete(qid);
+    for (const [sid, c] of Array.from(this.combatSessions.entries())) if (c.characterId === id) this.combatSessions.delete(sid);
+    for (const [aid, a] of Array.from(this.characterAchievements.entries())) if (a.characterId === id) this.characterAchievements.delete(aid);
+  }
+
+  async getCharacterOwner(id: string): Promise<string | null> {
+    return this.owners.get(id) ?? null;
+  }
+
+  async listCharactersByUser(userId: string): Promise<Character[]> {
+    return Array.from(this.characters.values()).filter(c => this.owners.get(c.id) === userId);
   }
 
   // Location operations
@@ -571,11 +633,11 @@ export class MemStorage implements IStorage {
     return Array.from(this.enemies.values());
   }
 
-  getExploreCooldown(characterId: string): number {
+  async getExploreCooldown(characterId: string): Promise<number> {
     return this.explorationCooldowns.get(characterId) || 0;
   }
 
-  setExploreCooldown(characterId: string, until: number) {
+  async setExploreCooldown(characterId: string, until: number): Promise<void> {
     this.explorationCooldowns.set(characterId, until);
   }
 
@@ -605,6 +667,15 @@ export class MemStorage implements IStorage {
     const session = this.combatSessions.get(id);
     if (!session) throw new Error("Combat session not found");
     
+    const updated = { ...session, ...updates };
+    this.combatSessions.set(id, updated);
+    return updated;
+  }
+
+  async claimEnemyAttack(id: string, expectedNextAttackAt: number, updates: Partial<CombatSession>): Promise<CombatSession | null> {
+    // No awaits between check and write, so this is atomic on the single JS thread.
+    const session = this.combatSessions.get(id);
+    if (!session || !session.active || session.nextEnemyAttackAt !== expectedNextAttackAt) return null;
     const updated = { ...session, ...updates };
     this.combatSessions.set(id, updated);
     return updated;
@@ -665,4 +736,3 @@ export class MemStorage implements IStorage {
   }
 }
 
-export const storage = new MemStorage();

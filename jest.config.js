@@ -1,25 +1,23 @@
 export default {
-  preset: 'ts-jest/presets/default-esm',
-  extensionsToTreatAsEsm: ['.ts'],
+  preset: 'ts-jest',
   testEnvironment: 'node',
-  roots: ['<rootDir>/server', '<rootDir>/client/src'],
-  testMatch: [
-    '**/__tests__/**/*.test.ts',
-    '**/?(*.)+(spec|test).ts'
-  ],
+  roots: ['<rootDir>/server', '<rootDir>/shared'],
+  testMatch: ['**/__tests__/**/*.test.ts'],
   transform: {
     '^.+\\.ts$': ['ts-jest', {
-      useESM: true
+      isolatedModules: true,
+      tsconfig: {
+        module: 'commonjs',
+        moduleResolution: 'node',
+        esModuleInterop: true,
+        strict: true,
+        skipLibCheck: true,
+        types: ['node', 'jest']
+      }
     }]
   },
-  moduleNameMapping: {
+  moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1'
   },
-  collectCoverageFrom: [
-    'server/**/*.ts',
-    'client/src/**/*.{ts,tsx}',
-    '!**/*.d.ts',
-    '!**/node_modules/**'
-  ],
   setupFilesAfterEnv: ['<rootDir>/jest.setup.js']
 };
