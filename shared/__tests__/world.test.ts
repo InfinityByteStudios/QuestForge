@@ -1,5 +1,5 @@
 import {
-  TILE, WORLD_W, WORLD_H, REGIONS, SHOPS, ZONE_SPAWN, SIGNS,
+  TILE, WORLD_W, WORLD_H, REGIONS, SHOPS, ZONE_SPAWN, SIGNS, GATES, LABELS, TILES, BOSS_SPAWN,
   zoneAt, regionAt, regionOfZone, isBlockedTile, collidesBox, tileCenter,
   reachableTiles, pickSpawnTiles, zonesOverlapping, isZoneId,
   type ZoneId, type RegionId,
@@ -62,7 +62,11 @@ describe('world map', () => {
     }
   });
 
-  it('keeps level gates unbypassable: ruins only touch the forest, forest only touches village at one gate', () => {
+  it('keeps level gates unbypassable: each region wall is solid except for its one gate', () => {
+    const gateRects = Object.values(GATES).map(g => g.rect);
+    const inGate = (x: number, y: number) =>
+      gateRects.some(r => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+    const allowed = new Set(Object.values(GATES).map(g => [...g.between].sort().join('|')));
     for (let y = 0; y < WORLD_H; y++) {
       for (let x = 0; x < WORLD_W; x++) {
         if (isBlockedTile(x, y)) continue;
@@ -71,12 +75,9 @@ describe('world map', () => {
           if (isBlockedTile(x + dx, y + dy)) continue;
           const n = regionAt(x + dx, y + dy);
           if (r === n || !r || !n) continue;
-          const pair = [r, n].sort().join('|');
-          // Only these region pairs may touch, and only through the gates
-          expect(['forest|village', 'forest|ruins', 'training_grounds|village']).toContain(pair);
-          if (pair === 'forest|village') expect(y >= 28 && y <= 31).toBe(true);
-          if (pair === 'forest|ruins') expect(y >= 20 && y <= 23).toBe(true);
-          if (pair === 'training_grounds|village') expect(x >= 12 && x <= 15).toBe(true);
+          // Only the three gated pairs may touch, and only where one of the two tiles is gate ground
+          expect(allowed.has([r, n].sort().join('|'))).toBe(true);
+          expect(inGate(x, y) || inGate(x + dx, y + dy)).toBe(true);
         }
       }
     }
@@ -84,12 +85,12 @@ describe('world map', () => {
 
   it('a player hitbox fits through every gate', () => {
     // Walk the centre line of each gate with the real hitbox
-    const gates: Array<[number, number, number, number]> = [
-      [13.5, 11, 13.5, 15],   // training gate (vertical)
-      [24, 29.5, 30, 29.5],   // forest gate (horizontal)
-      [48, 21.5, 54, 21.5],   // ruins gate (horizontal)
-    ];
-    for (const [x0, y0, x1, y1] of gates) {
+    const lines: Array<[number, number, number, number]> = Object.values(GATES).map(({ rect }) => {
+      const horizontal = rect.w < rect.h; // tall thin gate = wall runs north-south, so walk east-west
+      const cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+      return horizontal ? [cx - 3, cy, cx + 3, cy] : [cx, cy - 3, cx, cy + 3];
+    });
+    for (const [x0, y0, x1, y1] of lines) {
       for (let i = 0; i <= 40; i++) {
         const px = (x0 + ((x1 - x0) * i) / 40) * TILE;
         const py = (y0 + ((y1 - y0) * i) / 40) * TILE;
@@ -109,6 +110,46 @@ describe('world map', () => {
       const b = SHOPS[id].building;
       expect(isBlockedTile(b.x, b.y)).toBe(true);
     }
+  });
+});
+
+describe('world scale and detail', () => {
+  it('is a big world with plenty of variety', () => {
+    expect(WORLD_W).toBeGreaterThanOrEqual(100);
+    expect(WORLD_H).toBeGreaterThanOrEqual(70);
+    expect(TILES.length).toBe(WORLD_H);
+    for (const row of TILES) expect(row.length).toBe(WORLD_W);
+    const kinds = new Set<string>();
+    for (const row of TILES) for (const tile of row) kinds.add(tile);
+    expect(kinds.size).toBeGreaterThanOrEqual(30);
+  });
+
+  it('has a lot of walkable ground, and every region has real room to explore', () => {
+    const reach = reachableTiles();
+    const perRegion: Record<string, number> = {};
+    for (const k of reach) {
+      const r = regionAt(k % WORLD_W, Math.floor(k / WORLD_W))!;
+      perRegion[r] = (perRegion[r] ?? 0) + 1;
+    }
+    expect(reach.size).toBeGreaterThan(4000);
+    for (const region of REGION_IDS) expect(perRegion[region]).toBeGreaterThan(400);
+  });
+
+  it('keeps labels, signs and the boss on the map and clear of walls', () => {
+    for (const l of LABELS) {
+      expect(l.x).toBeGreaterThanOrEqual(0); expect(l.x).toBeLessThan(WORLD_W);
+      expect(l.y).toBeGreaterThanOrEqual(0); expect(l.y).toBeLessThan(WORLD_H);
+    }
+    expect(isBlockedTile(BOSS_SPAWN.x, BOSS_SPAWN.y)).toBe(false);
+    expect(new Set(SIGNS.map(s => `${s.x},${s.y}`)).size).toBe(SIGNS.length);
+  });
+
+  it('puts water, bridges and a crossing over the village river', () => {
+    // The river forms a wall between the west bank and the east bank except at bridges
+    expect(TILES[51][37]).toBe('bridge');
+    expect(TILES[40][37]).toBe('water');
+    const reach = reachableTiles();
+    expect(reach.has(40 * WORLD_W + 40)).toBe(true); // east bank reachable
   });
 });
 

@@ -32,6 +32,8 @@ const CHEST_RADIUS = 40;
 const BOSS_ID = 'bone_king';
 const PER_TYPE_COUNT: Record<string, number> = { training_dummy: 3, rat: 4 };
 const DEFAULT_PER_TYPE = 6;
+/** Regions are big now, so each enemy type gets more spawns the more ground there is to cover. */
+const REGION_DENSITY: Record<RegionId, number> = { training_grounds: 1.5, village: 1.5, forest: 2.6, ruins: 2.2 };
 
 interface Entity {
   uid: string;
@@ -259,7 +261,7 @@ export function WalkableWorld() {
       const defs = enemyDefs.filter(e => e.locationId === region && e.id !== BOSS_ID);
       if (defs.length === 0) continue;
       // Round-robin the enemy types so they are mixed across the region
-      const countOf = (d: Enemy) => PER_TYPE_COUNT[d.id] ?? DEFAULT_PER_TYPE;
+      const countOf = (d: Enemy) => Math.ceil((PER_TYPE_COUNT[d.id] ?? DEFAULT_PER_TYPE) * REGION_DENSITY[region]);
       const list: Enemy[] = [];
       const most = Math.max(...defs.map(countOf));
       for (let k = 0; k < most; k++) {

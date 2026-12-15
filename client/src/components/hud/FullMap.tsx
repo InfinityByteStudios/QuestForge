@@ -8,7 +8,7 @@ import { runtime } from '@/game/runtime';
 import { getTerrain, darknessAt, outlinedText } from '@/game/draw';
 import { useGame } from '@/contexts/GameContext';
 
-const PX = 12; // map pixels per tile
+const PX = 10; // map pixels per tile
 const REGION_LABEL: Record<RegionId, string> = { village: 'VILLAGE', training_grounds: 'TRAINING GROUNDS', forest: 'DARK FOREST', ruins: 'ANCIENT RUINS' };
 
 export function FullMap() {

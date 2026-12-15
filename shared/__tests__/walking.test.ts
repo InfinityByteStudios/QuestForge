@@ -49,51 +49,64 @@ function route(level: number, from: ZoneId, points: Array<[number, number]>): { 
 }
 
 describe('walking the world with the real hitbox and level gates', () => {
+  // Route notes: x=25 is a clear column through the market square (the statue sits at x=24);
+  // y=52 is the main street; x=62 is the forest's north-south road; y=38 is the ruins road.
+  const TO_GATE = [[25, 56], [25, 52]] as Array<[number, number]>;
+  const TO_FOREST_ROAD = [...TO_GATE, [48, 52], [62, 52]] as Array<[number, number]>;
+  const TO_RUINS_GATE = [...TO_FOREST_ROAD, [62, 38]] as Array<[number, number]>;
+
   it('walks village -> training grounds at level 1', () => {
-    const r = route(1, 'village', [[13, 20], [13, 14], [13, 8]]);
+    const r = route(1, 'village', [[25, 56], [25, 24], [24, 18]]);
     expect(r.ok).toBe(true);
     expect(zoneAtPx(r.w.x, r.w.y)).toBe('training_grounds');
   });
 
   it('walks into the village shop plaza at level 1 and reports the shop zone', () => {
-    const r = route(1, 'village', [[13, 21], [9, 21]]);
+    const r = route(1, 'village', [[25, 56], [25, 46], [21, 44], [17, 44], [16, 42]]);
     expect(r.ok).toBe(true);
     expect(zoneAtPx(r.w.x, r.w.y)).toBe('village_shop');
   });
 
   it('stops a level 1 player at the forest gate', () => {
-    const r = route(1, 'village', [[25, 29], [30, 29]]);
+    const r = route(1, 'village', [...TO_GATE, [43, 52], [50, 52]]);
     expect(r.ok).toBe(false);
     expect(zoneAtPx(r.w.x, r.w.y)).toBe('village');
-    expect(r.w.x).toBeLessThan(28 * TILE);
+    expect(r.w.x).toBeLessThan(46 * TILE);
   });
 
   it('lets a level 5 player into the forest and its shop, but not the ruins', () => {
-    const forest = route(5, 'village', [[25, 29], [30, 29], [35, 29], [35, 20]]);
+    const forest = route(5, 'village', [...TO_FOREST_ROAD, [62, 40]]);
     expect(forest.ok).toBe(true);
     expect(zoneAtPx(forest.w.x, forest.w.y)).toBe('forest');
 
-    const shop = route(5, 'village', [[25, 29], [35, 29], [35, 12]]);
+    const shop = route(5, 'village', [...TO_FOREST_ROAD, [62, 16], [60, 14]]);
     expect(shop.ok).toBe(true);
     expect(zoneAtPx(shop.w.x, shop.w.y)).toBe('dark_forest_shop');
 
-    const ruins = route(5, 'village', [[25, 29], [35, 29], [35, 21], [49, 21], [54, 21]]);
+    const ruins = route(5, 'village', [...TO_RUINS_GATE, [86, 38], [92, 38]]);
     expect(ruins.ok).toBe(false);
     expect(zoneAtPx(ruins.w.x, ruins.w.y)).toBe('forest');
   });
 
   it('lets a level 15 player reach the ruins and the ruins camp', () => {
-    const r = route(15, 'village', [[25, 29], [35, 29], [35, 21], [49, 21], [54, 21], [57, 21], [57, 16]]);
+    const r = route(15, 'village', [...TO_RUINS_GATE, [92, 38], [94, 36], [94, 32]]);
     expect(r.ok).toBe(true);
     expect(zoneAtPx(r.w.x, r.w.y)).toBe('ruins_shop');
     expect(SHOPS.ruins_shop.plaza.x).toBeLessThanOrEqual(Math.floor(r.w.x / TILE));
   });
 
+  it('lets a level 15 player walk all the way up the boss road into the great hall', () => {
+    const r = route(15, 'village', [...TO_RUINS_GATE, [92, 38], [106, 38], [106, 20], [106, 8]]);
+    expect(r.ok).toBe(true);
+    expect(zoneAtPx(r.w.x, r.w.y)).toBe('ruins');
+    expect(Math.floor(r.w.y / TILE)).toBeLessThan(12);
+  });
+
   it('does not let anyone walk through walls, water or the map border', () => {
     const w = start('village');
-    expect(walkTo(w, 3 * TILE, 24 * TILE, 99)).toBe(false); // village pond
+    expect(walkTo(w, 8 * TILE + 16, 68 * TILE + 16, 99)).toBe(false); // mill pond
     const b = start('village_shop');
-    expect(walkTo(b, 9 * TILE + 16, 18 * TILE, 99)).toBe(false); // shop building
+    expect(walkTo(b, 16 * TILE + 16, 38 * TILE, 99)).toBe(false); // shop building
     const e = start('village');
     expect(walkTo(e, 0, 0, 99)).toBe(false);
   });
