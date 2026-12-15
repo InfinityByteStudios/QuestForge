@@ -65,7 +65,7 @@ describe('findPath', () => {
   });
   it('respects vetoed tiles', () => {
     const a = ZONE_SPAWN.village, b = ZONE_SPAWN.forest;
-    expect(findPath(a.x, a.y, b.x, b.y, (x) => x < 28)).toBeNull();
+    expect(findPath(a.x, a.y, b.x, b.y, (x) => x < 46)).toBeNull();
     expect(findPath(a.x, a.y, a.x, a.y)).toEqual([]);
   });
 });

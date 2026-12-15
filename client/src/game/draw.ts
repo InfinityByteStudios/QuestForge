@@ -1,5 +1,5 @@
 import {
-  TILE, TILES, WORLD_W, WORLD_H, SHOPS, SIGNS, regionAt, tileAt,
+  TILE, TILES, WORLD_W, WORLD_H, SHOPS, SIGNS, LABELS, regionAt, tileAt,
   type RegionId, type TileType,
 } from '@shared/world';
 import { CHESTS } from '@shared/chests';
@@ -489,6 +489,7 @@ export function getTerrain(): HTMLCanvasElement {
     outlinedText(c, SHOPS[id].label, Math.round((b.x + b.w / 2) * TILE), Math.round(b.y * TILE - 8), '#ffd700');
   }
   for (const s of SIGNS) outlinedText(c, s.text, Math.round((s.x + 0.5) * TILE), Math.round(s.y * TILE - 6));
+  for (const l of LABELS) outlinedText(c, l.text, Math.round((l.x + 0.5) * TILE), Math.round(l.y * TILE - 8), '#f2e6c9');
   staticCanvas = cv;
   return cv;
 }
@@ -662,12 +663,15 @@ function seedParticles(): Particle[] {
       vx: (rnd() - 0.5) * 14, vy: kind === 'leaf' ? 8 + rnd() * 10 : (rnd() - 0.5) * 10, phase: rnd() * 10, hue: rnd(),
     });
   };
-  spawn('firefly', 34, 28, 2, 22, 40);
-  spawn('leaf', 24, 28, 2, 22, 40);
-  spawn('leaf', 10, 2, 14, 24, 28);
-  spawn('butterfly', 10, 2, 14, 24, 28);
-  spawn('dust', 40, 52, 2, 10, 40);
-  spawn('dust', 10, 2, 2, 24, 10);
+  // Fireflies and leaves drift through the Dark Forest, butterflies over the village meadows,
+  // and dust motes over the training yard and the ruins.
+  spawn('firefly', 90, 46, 2, 42, 76);
+  spawn('leaf', 60, 46, 2, 42, 76);
+  spawn('leaf', 22, 2, 22, 40, 56);
+  spawn('butterfly', 26, 2, 22, 40, 56);
+  spawn('butterfly', 8, 2, 2, 40, 18);
+  spawn('dust', 90, 90, 2, 28, 76);
+  spawn('dust', 24, 2, 2, 42, 18);
   return out;
 }
 

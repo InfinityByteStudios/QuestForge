@@ -1,6 +1,7 @@
 // Smoke test for the renderer: runs every draw path against a stub 2D context.
 // It cannot judge how things look, but it catches crashes, bad arguments and NaNs.
 import { NPCS } from '@shared/npcs';
+import { WORLD_W, WORLD_H } from '@shared/world';
 
 const calls: Record<string, number> = {};
 const bad: string[] = [];
@@ -33,8 +34,8 @@ import * as draw from '../draw';
 describe('renderer smoke test', () => {
   it('paints the whole terrain without errors or NaN coordinates', () => {
     const terrain = draw.getTerrain();
-    expect(terrain.width).toBe(64 * 32);
-    expect(terrain.height).toBe(44 * 32);
+    expect(terrain.width).toBe(WORLD_W * 32);
+    expect(terrain.height).toBe(WORLD_H * 32);
     expect(draw.getTerrain()).toBe(terrain); // cached
     expect(calls.fillRect).toBeGreaterThan(10000);
     expect(bad).toEqual([]);
@@ -72,6 +73,7 @@ describe('renderer smoke test', () => {
 
   it('builds the minimap at the expected size', () => {
     const mini = draw.getMinimap();
-    expect(mini.width).toBe(64 * draw.MINI_SCALE);
+    expect(mini.width).toBe(WORLD_W * draw.MINI_SCALE);
+    expect(mini.height).toBe(WORLD_H * draw.MINI_SCALE);
   });
 });
